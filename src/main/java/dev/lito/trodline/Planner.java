@@ -105,48 +105,65 @@ public final class Planner {
         return steps;
     }
 
-    /** The moves a body standing at this cell can make. */
+    /** The moves a body standing at this cell can make, judged by the heights it stands on, not just the cells. */
     List<Step> moves(BlockPos at) {
         List<Step> moves = new ArrayList<>();
+        double here = world.floor(at);
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BlockPos next = at.relative(d);
             if (!world.loaded(next)) {
                 continue;
             }
-            if (world.standable(next)) {
-                moves.add(new Step(next, Kind.WALK, SPRINT_BLOCK));
-            } else if (world.standable(next.above()) && world.open(at.getX(), at.getY() + 2, at.getZ())) {
-                moves.add(new Step(next.above(), Kind.ASCEND, ASCEND_TICKS));
+            BlockPos land = landing(at, next);
+            if (land != null) {
+                double rise = world.floor(land) - here;
+                if (rise <= Physics.STEP && rise >= -Physics.STEP) {
+                    moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK));
+                } else if (rise > Physics.STEP) {
+                    double ticks = world.open(at.getX(), at.getY() + 2, at.getZ()) ? leap(at, land, false) : 0;
+                    if (ticks > 0) {
+                        moves.add(new Step(land, Kind.ASCEND, ticks));
+                    }
+                } else if (rise >= -(MOST_FALL + 0.5)) {
+                    moves.add(new Step(land, Kind.DESCEND, SPRINT_BLOCK + fallTicks((int) Math.ceil(-rise))));
+                }
             } else if (open(next, 0, 2)) {
-                // Off the edge: down to the first ground within reach, or a gap to jump.
-                boolean dropped = false;
-                for (int down = 1; down <= MOST_FALL; down++) {
-                    BlockPos land = next.below(down);
-                    if (world.standable(land)) {
-                        moves.add(new Step(land, Kind.DESCEND, SPRINT_BLOCK + fallTicks(down)));
-                        dropped = true;
-                        break;
-                    }
-                    if (!world.open(land.getX(), land.getY(), land.getZ())) {
-                        break;
-                    }
-                }
-                if (!dropped) {
-                    jumpsOver(at, d, moves);
-                }
+                jumpsOver(at, d, moves);
             }
         }
-        // Diagonals, when both corners are clear for the whole body.
+        // Diagonals on about level ground, when both corners are clear for the whole body.
         Direction[] around = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
         for (int i = 0; i < 4; i++) {
             Direction a = around[i];
             Direction b = around[(i + 1) % 4];
             BlockPos next = at.relative(a).relative(b);
-            if (world.loaded(next) && world.standable(next) && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
+            if (world.loaded(next) && world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP
+                    && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
                 moves.add(new Step(next, Kind.DIAGONAL, DIAGONAL_BLOCK));
             }
         }
         return moves;
+    }
+
+    /**
+     * Where a body going from one cell into the next column ends up standing: the highest standing cell in that column
+     * from a block up to the farthest drop, with open air between (no ceiling in the way of the body).
+     */
+    private BlockPos landing(BlockPos at, BlockPos next) {
+        BlockPos up = next.above();
+        if (world.standable(up) && world.open(next.getX(), next.getY() + 2, next.getZ())) {
+            return up;
+        }
+        for (int down = 0; down <= MOST_FALL + 1; down++) {
+            BlockPos cell = next.below(down);
+            if (world.standable(cell)) {
+                return cell;
+            }
+            if (!world.open(cell.getX(), cell.getY(), cell.getZ()) || down == 0 && !world.open(next.getX(), next.getY() + 1, next.getZ())) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private boolean open(BlockPos pos, int from, int to) {
@@ -171,7 +188,7 @@ public final class Planner {
         return t;
     }
 
-    /** Jumps across a gap of 1 to 3 cells in this direction, onto ground level, a block lower or a block higher. */
+    /** Jumps across a gap of 1 to 3 cells in this direction, onto any ground the jump reaches (tried in the model). */
     private void jumpsOver(BlockPos at, Direction d, List<Step> moves) {
         for (int gap = 1; gap <= MOST_GAP; gap++) {
             BlockPos over = at.relative(d, gap);
@@ -179,12 +196,12 @@ public final class Planner {
             if (!open(over, 0, 2)) {
                 return;
             }
-            for (int dy : new int[]{0, -1, 1}) {
+            for (int dy : new int[]{0, -1, 1, -2}) {
                 BlockPos land = at.relative(d, gap + 1).above(dy);
-                if (!world.loaded(land) || !world.standable(land) || dy == 1 && !open(over, 0, 3)) {
+                if (!world.loaded(land) || !world.standable(land)) {
                     continue;
                 }
-                double ticks = jump(at, d, gap + 1, dy);
+                double ticks = leap(at, land, true);
                 if (ticks > 0) {
                     moves.add(new Step(land, Kind.JUMP, ticks));
                     return;
@@ -194,38 +211,44 @@ public final class Planner {
     }
 
     /**
-     * Tries the jump in the model on the real blocks: sprinting from the cell behind when there is one to run from,
-     * jumping on the last tick on the ground. The ticks it takes, or 0 when it does not land on the cell.
+     * Tries a jump in the model on the real blocks: up onto a higher cell from a standstill (walking), or across a gap
+     * with a run (sprinting from the cell behind when there is one), jumping on the last tick on the ground. The ticks
+     * it takes, or 0 when the body does not come to stand in the cell.
      */
-    double jump(BlockPos at, Direction d, int distance, int dy) {
-        long key = at.asLong() * 31 + d.ordinal() * 7L + distance * 3L + dy;
+    double leap(BlockPos at, BlockPos land, boolean run) {
+        long key = at.asLong() * 31 + land.asLong() * 7 + (run ? 1 : 0);
         Double known = jumps.get(key);
         if (known != null) {
             return known;
         }
-        BlockPos back = at.relative(d.getOpposite());
-        boolean runUp = world.standable(back);
-        BlockPos start = runUp ? back : at;
-        Physics.State s = Physics.State.standing(start.getX() + 0.5, start.getY(), start.getZ() + 0.5);
-        float yaw = yaw(d);
-        BlockPos land = at.relative(d, distance).above(dy);
+        double dx = land.getX() - at.getX();
+        double dz = land.getZ() - at.getZ();
+        float yaw = yaw(dx, dz);
+        BlockPos start = at;
+        if (run) {
+            Direction back = Direction.getNearest(-dx, 0, -dz);
+            if (world.standable(at.relative(back)) && Math.abs(world.floor(at.relative(back)) - world.floor(at)) <= Physics.STEP) {
+                start = at.relative(back);
+            }
+        }
+        Physics.State s = Physics.State.standing(start.getX() + 0.5, world.floor(start), start.getZ() + 0.5);
         double ticks = 0;
         boolean left = false;
         for (int t = 0; t < JUMP_TICKS; t++) {
-            Input keys = Input.sprint(yaw);
-            if (s.onGround && leavesGround(s, keys, world)) {
+            Input keys = run ? Input.sprint(yaw) : Input.walk(yaw);
+            if (s.onGround && (!run || leavesGround(s, keys, world))) {
                 keys = keys.jumping();
             }
             Physics.step(s, keys, world);
             if (!s.onGround) {
                 left = true;
             } else if (left) {
-                boolean onIt = Math.abs(s.y - land.getY()) < 1.0E-3 && Mth.floor(s.x) == land.getX() && Mth.floor(s.z) == land.getZ()
-                        || Math.abs(s.y - land.getY()) < 1.0E-3 && overlaps(s, land);
-                ticks = onIt ? t + 1 : 0;
+                // The first landing tells: in the cell, or short of it (back where it was, or lower).
+                boolean there = World.cellOf(s.x, s.y, s.z).getY() == land.getY() && overlaps(s, land);
+                ticks = there ? t + 1 : 0;
                 break;
             }
-            if (s.horizontalCollision) {
+            if (run && s.horizontalCollision) {
                 break;
             }
         }

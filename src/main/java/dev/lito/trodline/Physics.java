@@ -1,6 +1,13 @@
 package dev.aiassist.nav;
 
+import java.util.List;
+
+import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 /**
  * The game's own movement of a player's body, tick by tick, worked out ahead: the same numbers and the same order as
@@ -36,11 +43,31 @@ public final class Physics {
     private Physics() {
     }
 
-    /** What the body stands among: which block cells are solid (full blocks for now). */
-    @FunctionalInterface
+    /**
+     * What the body moves among: the blocks' real collision shapes (a slab's half, farmland's 15/16, a fence's 1.5)
+     * and what the block under the feet does to walking and jumping (ice, soul sand, honey), as the game asks them.
+     */
     public interface Terrain {
-        boolean solid(int x, int y, int z);
+        Iterable<VoxelShape> colliders(AABB box);
+
+        /** The friction of the block under a body standing here (0.6 for most, 0.98 for ice). */
+        default float friction(double x, double y, double z) {
+            return FRICTION;
+        }
+
+        /** How much the block here slows walking (soul sand 0.4, honey 0.4; most 1). */
+        default float speedFactor(double x, double y, double z) {
+            return 1F;
+        }
+
+        /** How high the block here lets a body jump (honey 0.5; most 1). */
+        default float jumpFactor(double x, double y, double z) {
+            return 1F;
+        }
     }
+
+    /** How high a body walks up without jumping: a slab, a path, a step. */
+    public static final float STEP = 0.6F;
 
     /** The body's place and motion, and what the game keeps between ticks for it. */
     public static final class State {
@@ -88,6 +115,11 @@ public final class Physics {
         return sprinting ? AIR_SPRINT_SPEED : AIR_SPEED;
     }
 
+    /** The body's box at a place. */
+    public static AABB box(double x, double y, double z) {
+        return new AABB(x - HALF_WIDTH, y, z - HALF_WIDTH, x + HALF_WIDTH, y + HEIGHT, z + HALF_WIDTH);
+    }
+
     /** One game tick of the body under these keys. */
     public static void step(State s, Input in, Terrain terrain) {
         if (s.jumpDelay > 0) {
@@ -105,7 +137,7 @@ public final class Physics {
         boolean sprinting = in.sprinting();
         if (in.jump()) {
             if (s.onGround && s.jumpDelay == 0) {
-                s.vy = JUMP;
+                s.vy = JUMP * terrain.jumpFactor(s.x, s.y, s.z);
                 if (sprinting) {
                     float f = in.yaw() * (float) (Math.PI / 180.0);
                     s.vx += -Mth.sin(f) * SPRINT_JUMP_BOOST;
@@ -119,7 +151,7 @@ public final class Physics {
         float keys = in.sneak() ? SNEAK_SCALE : 1F;
         double strafe = in.strafe() * keys * INPUT_SCALE;
         double forward = in.forward() * keys * INPUT_SCALE;
-        float friction = FRICTION;
+        float friction = terrain.friction(s.x, s.y, s.z);
         float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
         float speed = s.onGround ? groundSpeed(sprinting) * (0.21600002F / (friction * friction * friction)) : airSpeed(sprinting);
         double len = strafe * strafe + forward * forward;
@@ -138,30 +170,18 @@ public final class Physics {
         s.vy = (s.vy - GRAVITY) * DRAG_Y;
     }
 
-    /** Moves the body by its motion, stopped by solid blocks: up or down first, then the larger of the two sideways. */
+    /** The body goes as far as the blocks let it, up a step on the ground, and then the block slows it. */
     private static void move(State s, Terrain terrain) {
-        double wantY = s.vy;
-        double dy = clipY(s, wantY, terrain);
-        s.y += dy;
-        boolean xFirst = Math.abs(s.vx) >= Math.abs(s.vz);
-        double dx;
-        double dz;
-        if (xFirst) {
-            dx = clipX(s, s.vx, terrain);
-            s.x += dx;
-            dz = clipZ(s, s.vz, terrain);
-            s.z += dz;
-        } else {
-            dz = clipZ(s, s.vz, terrain);
-            s.z += dz;
-            dx = clipX(s, s.vx, terrain);
-            s.x += dx;
-        }
-        boolean hitX = Math.abs(dx - s.vx) > EPS;
-        boolean hitZ = Math.abs(dz - s.vz) > EPS;
-        boolean hitY = Math.abs(dy - wantY) > EPS;
+        Vec3 want = new Vec3(s.vx, s.vy, s.vz);
+        Vec3 got = clear(s, want, terrain);
+        boolean hitX = !Mth.equal(want.x, got.x);
+        boolean hitZ = !Mth.equal(want.z, got.z);
+        boolean hitY = want.y != got.y;
+        s.x += got.x;
+        s.y += got.y;
+        s.z += got.z;
         s.horizontalCollision = hitX || hitZ;
-        s.onGround = hitY && wantY < 0;
+        s.onGround = hitY && want.y < 0;
         if (hitX) {
             s.vx = 0;
         }
@@ -171,76 +191,83 @@ public final class Physics {
         if (hitY) {
             s.vy = 0;
         }
+        float f = terrain.speedFactor(s.x, s.y, s.z);
+        s.vx *= f;
+        s.vz *= f;
     }
 
-    private static double clipY(State s, double d, Terrain t) {
-        if (d == 0) {
-            return 0;
+    /**
+     * How far the blocks let it go. Stopped on the ground, or as it comes down, it tries the ledges in its way from the
+     * lowest up and goes onto the first that lets it further.
+     */
+    private static Vec3 clear(State s, Vec3 want, Terrain terrain) {
+        if (want.equals(Vec3.ZERO)) {
+            return want;
         }
-        int x0 = Mth.floor(s.x - HALF_WIDTH + EPS);
-        int x1 = Mth.floor(s.x + HALF_WIDTH - EPS);
-        int z0 = Mth.floor(s.z - HALF_WIDTH + EPS);
-        int z1 = Mth.floor(s.z + HALF_WIDTH - EPS);
-        if (d < 0) {
-            int from = Mth.floor(s.y - EPS);
-            int to = Mth.floor(s.y + d);
-            for (int y = from; y >= to; y--) {
-                for (int x = x0; x <= x1; x++) {
-                    for (int z = z0; z <= z1; z++) {
-                        if (t.solid(x, y, z) && y + 1 <= s.y + EPS) {
-                            return Math.max(d, y + 1 - s.y);
-                        }
-                    }
-                }
+        AABB box = box(s.x, s.y, s.z);
+        Vec3 level = slide(box, want, list(terrain.colliders(box.expandTowards(want))));
+        boolean lands = want.y < 0 && level.y != want.y;
+        boolean stopped = level.x != want.x || level.z != want.z;
+        if (!stopped || !lands && !s.onGround) {
+            return level;
+        }
+        double down = lands ? level.y : 0;
+        AABB foot = box.move(0, down, 0);
+        // Standing, it counts the floor it touches in as well.
+        AABB reach = foot.expandTowards(want.x, STEP, want.z).expandTowards(0, lands ? 0 : -FLOOR_REACH, 0);
+        List<VoxelShape> shapes = list(terrain.colliders(reach));
+        for (float up = ledge(foot, shapes, BELOW_FEET); up <= STEP; up = ledge(foot, shapes, up)) {
+            if (up == (float) level.y) {
+                continue;
             }
-        } else {
-            double top = s.y + HEIGHT;
-            int from = Mth.floor(top + EPS);
-            int to = Mth.floor(top + d);
-            for (int y = from; y <= to; y++) {
-                for (int x = x0; x <= x1; x++) {
-                    for (int z = z0; z <= z1; z++) {
-                        if (t.solid(x, y, z) && y >= top - EPS) {
-                            return Math.min(d, y - top);
-                        }
-                    }
-                }
+            Vec3 raised = slide(foot, new Vec3(want.x, up, want.z), shapes);
+            if (raised.horizontalDistanceSqr() > level.horizontalDistanceSqr()) {
+                return raised.add(0, down, 0);
             }
         }
-        return d;
+        return level;
     }
 
-    private static double clipX(State s, double d, Terrain t) {
-        return clipSide(d, s.x, s.y, s.z, t, true);
-    }
+    private static final float FLOOR_REACH = 1.0E-5F;
+    /** A ledge level with the feet is over this. */
+    private static final float BELOW_FEET = -Float.MIN_VALUE;
 
-    private static double clipZ(State s, double d, Terrain t) {
-        return clipSide(d, s.z, s.y, s.x, t, false);
-    }
-
-    /** Sideways along x (alongX) or z: the body's leading face against the first solid cell in the way. */
-    private static double clipSide(double d, double along, double y, double across, Terrain t, boolean alongX) {
-        if (d == 0) {
-            return 0;
-        }
-        int y0 = Mth.floor(y + EPS);
-        int y1 = Mth.floor(y + HEIGHT - EPS);
-        int c0 = Mth.floor(across - HALF_WIDTH + EPS);
-        int c1 = Mth.floor(across + HALF_WIDTH - EPS);
-        double face = d > 0 ? along + HALF_WIDTH : along - HALF_WIDTH;
-        int from = d > 0 ? Mth.floor(face - EPS) + 1 : Mth.floor(face + EPS) - 1;
-        int to = Mth.floor(face + d);
-        int step = d > 0 ? 1 : -1;
-        for (int a = from; d > 0 ? a <= to : a >= to; a += step) {
-            for (int yy = y0; yy <= y1; yy++) {
-                for (int c = c0; c <= c1; c++) {
-                    boolean solid = alongX ? t.solid(a, yy, c) : t.solid(c, yy, a);
-                    if (solid) {
-                        return d > 0 ? Math.min(d, a - face) : Math.max(d, a + 1 - face);
-                    }
+    /** The lowest edge of a shape over this height, counted from the feet; endlessly high when there is none. */
+    private static float ledge(AABB foot, List<VoxelShape> shapes, float over) {
+        float lowest = Float.POSITIVE_INFINITY;
+        for (VoxelShape shape : shapes) {
+            var edges = shape.getCoords(Direction.Axis.Y);
+            for (int i = 0; i < edges.size(); i++) {
+                float up = (float) (edges.getDouble(i) - foot.minY);
+                if (up > over) {
+                    lowest = Math.min(lowest, up);
                 }
             }
         }
-        return d;
+        return lowest;
+    }
+
+    private static final Direction.Axis[] ALONG_X = {Direction.Axis.Y, Direction.Axis.X, Direction.Axis.Z};
+    private static final Direction.Axis[] ALONG_Z = {Direction.Axis.Y, Direction.Axis.Z, Direction.Axis.X};
+
+    /** One axis after another as far as the shapes let it: height first, then the longer way of the two. */
+    private static Vec3 slide(AABB box, Vec3 want, List<VoxelShape> shapes) {
+        if (shapes.isEmpty()) {
+            return want;
+        }
+        Vec3 gone = Vec3.ZERO;
+        for (Direction.Axis axis : Math.abs(want.x) < Math.abs(want.z) ? ALONG_Z : ALONG_X) {
+            double most = want.get(axis);
+            if (most != 0) {
+                gone = gone.with(axis, Shapes.collide(axis, box.move(gone), shapes, most));
+            }
+        }
+        return gone;
+    }
+
+    private static List<VoxelShape> list(Iterable<VoxelShape> shapes) {
+        List<VoxelShape> out = new java.util.ArrayList<>();
+        shapes.forEach(out::add);
+        return out;
     }
 }

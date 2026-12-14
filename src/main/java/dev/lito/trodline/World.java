@@ -21,6 +21,37 @@ public final class World implements Physics.Terrain {
     }
 
     @Override
+    public Iterable<net.minecraft.world.phys.shapes.VoxelShape> colliders(net.minecraft.world.phys.AABB box) {
+        return level.getBlockCollisions(null, box);
+    }
+
+    /** The block whose top a body standing here is on: half a block down, as the game looks for it. */
+    private BlockPos under(double x, double y, double z) {
+        return BlockPos.containing(x, y - 0.500001, z);
+    }
+
+    @Override
+    public float friction(double x, double y, double z) {
+        BlockPos pos = under(x, y, z);
+        return level.getBlockState(pos).getFriction(level, pos, null);
+    }
+
+    @Override
+    public float speedFactor(double x, double y, double z) {
+        BlockState here = level.getBlockState(BlockPos.containing(x, y, z));
+        float f = here.getBlock().getSpeedFactor();
+        if (here.is(net.minecraft.world.level.block.Blocks.WATER) || here.is(net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN) || f != 1.0F) {
+            return f;
+        }
+        return level.getBlockState(under(x, y, z)).getBlock().getSpeedFactor();
+    }
+
+    @Override
+    public float jumpFactor(double x, double y, double z) {
+        float f = level.getBlockState(BlockPos.containing(x, y, z)).getBlock().getJumpFactor();
+        return f == 1.0F ? level.getBlockState(under(x, y, z)).getBlock().getJumpFactor() : f;
+    }
+
     public boolean solid(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
         return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
@@ -34,11 +65,54 @@ public final class World implements Physics.Terrain {
                 && !state.isBurning(level, pos) && !(state.getBlock() instanceof net.minecraft.world.level.block.SweetBerryBushBlock);
     }
 
-    /** Whether a body can stand with its feet in this cell: solid ground under it, the cell and the one above open. */
+    /** The top of a cell's collision, 0 when it has none (a fence's or wall's is 1.5). */
+    public double top(int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        net.minecraft.world.phys.shapes.VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
+        return shape.isEmpty() ? 0 : shape.max(net.minecraft.core.Direction.Axis.Y);
+    }
+
+    /** A cell with only a thin layer in it (a carpet, a snow layer): a body stands in it, on the layer. */
+    private boolean thin(int x, int y, int z) {
+        double t = top(x, y, z);
+        return t > 0 && t <= THIN;
+    }
+
+    private static final double THIN = 0.2;
+
+    /**
+     * Whether a body can stand in this cell: on the block under it when that block's top is between a half and a
+     * whole block (a full block, a slab, farmland, a path; not a fence or wall, which a body cannot get onto) or on a
+     * thin layer in the cell itself; with room for the body over it and nothing that burns or hurts.
+     */
     public boolean standable(BlockPos feet) {
-        return solid(feet.getX(), feet.getY() - 1, feet.getZ()) && open(feet.getX(), feet.getY(), feet.getZ())
-                && open(feet.getX(), feet.getY() + 1, feet.getZ())
-                && !level.getBlockState(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK);
+        int x = feet.getX();
+        int y = feet.getY();
+        int z = feet.getZ();
+        double below = top(x, y - 1, z);
+        boolean onBelow = below >= 0.5 && below <= 1.0 && open(x, y, z);
+        boolean onLayer = thin(x, y, z) && openOrThin(x, y - 1, z) == false;
+        return (onBelow || onLayer) && open(x, y + 1, z)
+                && !level.getBlockState(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
+                && !level.getFluidState(feet).is(FluidTags.WATER);
+    }
+
+    private boolean openOrThin(int x, int y, int z) {
+        return open(x, y, z) || thin(x, y, z);
+    }
+
+    /** The height a body standing in this cell stands at: the top of what it stands on. */
+    public double floor(BlockPos feet) {
+        double below = top(feet.getX(), feet.getY() - 1, feet.getZ());
+        if (below >= 0.5 && below <= 1.0 && open(feet.getX(), feet.getY(), feet.getZ())) {
+            return feet.getY() - 1 + below;
+        }
+        return feet.getY() + top(feet.getX(), feet.getY(), feet.getZ());
+    }
+
+    /** The cell a body standing at this height is in: half a block up, so a slab or farmland under it counts as ground. */
+    public static BlockPos cellOf(double x, double y, double z) {
+        return BlockPos.containing(x, y + 0.5, z);
     }
 
     public boolean water(BlockPos pos) {

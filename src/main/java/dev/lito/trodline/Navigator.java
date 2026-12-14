@@ -6,6 +6,7 @@ import java.util.Optional;
 
 import dev.aiassist.avatar.AvatarEntity;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -30,7 +31,6 @@ public final class Navigator {
     private static final double SLOW = 2.0;
     private static final int GRACE = 30;
     private static final int MOST_REPLANS = 2;
-    private static final double LEVEL = 0.05;
 
     private final World world;
     private final BlockPos target;
@@ -207,7 +207,7 @@ public final class Navigator {
                 }
             }
             case ASCEND, DESCEND -> {
-                if (avatar.onGround() && Math.abs(avatar.getY() - seg.to().y) < LEVEL && left < 0.5) {
+                if (avatar.onGround() && onLevel(avatar, seg) && left < 0.5) {
                     return next(avatar);
                 }
                 Input keys = Input.walk(yaw);
@@ -217,7 +217,7 @@ public final class Navigator {
                 if (!avatar.onGround()) {
                     leftGround = true;
                 } else if (leftGround) {
-                    if (Math.abs(avatar.getY() - seg.to().y) < LEVEL) {
+                    if (onLevel(avatar, seg)) {
                         return next(avatar);
                     }
                     return replan(avatar, "the jump to " + fmt(seg.to()) + " landed at " + fmt(avatar.position()));
@@ -265,7 +265,7 @@ public final class Navigator {
 
     /** Looks for a new way from where the body is, twice at most; then gives up with the reason. */
     private Outcome replan(AvatarEntity avatar, String why) {
-        BlockPos here = avatar.blockPosition();
+        BlockPos here = World.cellOf(avatar.getX(), avatar.getY(), avatar.getZ());
         if (index < segments.size()) {
             Segment failed = segments.get(index);
             for (int i = failed.first(); i <= failed.last(); i++) {
@@ -304,6 +304,11 @@ public final class Navigator {
         Vec3 done = at.subtract(seg.from());
         double len = Math.hypot(along.x, along.z);
         return len > 0 && (done.x * along.x + done.z * along.z) / len >= len;
+    }
+
+    /** Whether the body stands in the segment's end cell's layer (on a slab or farmland it stands a little lower or higher). */
+    private static boolean onLevel(AvatarEntity avatar, Segment seg) {
+        return World.cellOf(avatar.getX(), avatar.getY(), avatar.getZ()).getY() == Mth.floor(seg.to().y + 0.01);
     }
 
     private static Physics.State state(AvatarEntity avatar) {
