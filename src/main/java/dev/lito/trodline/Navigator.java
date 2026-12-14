@@ -2,6 +2,7 @@ package dev.aiassist.nav;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import dev.aiassist.avatar.AvatarEntity;
 import net.minecraft.core.BlockPos;
@@ -15,7 +16,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class Navigator {
     /** One piece of the way done with the same keys: a straight run, or a single step up, drop or jump. */
-    public record Segment(Planner.Kind kind, Vec3 from, Vec3 to, double ticks) {
+    public record Segment(Planner.Kind kind, Vec3 from, Vec3 to, double ticks, int first, int last) {
     }
 
     public record Outcome(boolean ok, String message) {
@@ -33,6 +34,14 @@ public final class Navigator {
 
     private final World world;
     private final BlockPos target;
+    private final Roads roads;
+    private final BlockPos origin;
+    /** The moves of the way now followed, and for each the road piece it came from (null when worked out afresh). */
+    private List<Planner.Step> steps;
+    private List<Roads.Piece> pieceOf;
+    /** The moves gone as foreseen, kept as a road when the way ends well. */
+    private final List<Planner.Step> walked = new ArrayList<>();
+    private int fromRoad;
     private List<Segment> segments;
     private int index;
     private int ticks;
@@ -41,29 +50,86 @@ public final class Navigator {
     private int total;
     private double foreseen;
 
-    private Navigator(World world, BlockPos target, List<Segment> segments) {
+    private Navigator(World world, BlockPos origin, BlockPos target, Roads roads, Route route) {
         this.world = world;
+        this.origin = origin;
         this.target = target;
-        this.segments = segments;
+        this.roads = roads;
+        follow(origin, route);
         this.foreseen = segments.stream().mapToDouble(Segment::ticks).sum();
+    }
+
+    /** A way to follow: its moves, and the road piece each came from. */
+    private record Route(List<Planner.Step> steps, List<Roads.Piece> pieces, double cost) {
+    }
+
+    private void follow(BlockPos from, Route route) {
+        steps = route.steps();
+        pieceOf = route.pieces();
+        segments = segments(from, steps);
+        index = 0;
+        ticks = 0;
+        fromRoad = (int) pieceOf.stream().filter(java.util.Objects::nonNull).count();
+    }
+
+    /** The quicker of a way worked out afresh and one along a known road (joined and left by short ways of its own). */
+    private static Route route(World world, BlockPos from, BlockPos target, Roads roads) {
+        Planner planner = new Planner(world);
+        Planner.Plan direct = planner.plan(from, target);
+        Route best = direct.complete() ? fresh(direct.steps()) : null;
+        if (roads != null) {
+            Optional<Roads.Stretch> stretch = roads.toward(world, from, target, planner);
+            if (stretch.isPresent()) {
+                List<Roads.Piece> road = Roads.pieces(stretch.get());
+                Planner.Plan in = planner.plan(from, road.get(0).from);
+                Planner.Plan out = new Planner(world).plan(road.get(road.size() - 1).step.to(), target);
+                if (in.complete() && out.complete()) {
+                    List<Planner.Step> steps = new ArrayList<>(in.steps());
+                    List<Roads.Piece> pieces = new ArrayList<>(java.util.Collections.nCopies(in.steps().size(), null));
+                    for (Roads.Piece piece : road) {
+                        steps.add(piece.step);
+                        pieces.add(piece);
+                    }
+                    steps.addAll(out.steps());
+                    pieces.addAll(java.util.Collections.nCopies(out.steps().size(), null));
+                    double cost = fresh(in.steps()).cost() + Roads.cost(stretch.get()) + fresh(out.steps()).cost();
+                    if (best == null || cost < best.cost()) {
+                        best = new Route(steps, pieces, cost);
+                    }
+                }
+            }
+        }
+        if (best == null && !direct.steps().isEmpty()) {
+            return new Route(direct.steps(), null, -1);
+        }
+        return best;
+    }
+
+    private static Route fresh(List<Planner.Step> steps) {
+        return new Route(steps, new ArrayList<>(java.util.Collections.nCopies(steps.size(), null)),
+                steps.stream().mapToDouble(Planner.Step::ticks).sum());
     }
 
     /** A navigator under way, or why there is none. */
     public record Start(Navigator navigator, Outcome refused) {
     }
 
-    /** A way from the cell the body stands in to the target cell, or a reason there is none. */
-    public static Start start(World world, BlockPos from, BlockPos target) {
+    /** A way from the cell the body stands in to the target cell (along known roads when quicker), or a reason there is none. */
+    public static Start start(World world, BlockPos from, BlockPos target, Roads roads) {
         if (!world.standable(target)) {
             return new Start(null, new Outcome(false, target.toShortString() + " is not a place to stand (it needs ground under it and room for a body)"));
         }
-        Planner.Plan plan = new Planner(world).plan(from, target);
-        if (!plan.complete()) {
+        Route route = route(world, from, target, roads);
+        if (route == null || route.pieces() == null) {
             return new Start(null, new Outcome(false, "no way found to " + target.toShortString() + " by walking, climbing a block, dropping up to "
-                    + Planner.MOST_FALL + " or jumping gaps up to " + Planner.MOST_GAP + (plan.steps().isEmpty() ? ""
-                    : "; the nearest it can get is " + plan.steps().get(plan.steps().size() - 1).to().toShortString())));
+                    + Planner.MOST_FALL + " or jumping gaps up to " + Planner.MOST_GAP + (route == null || route.steps().isEmpty() ? ""
+                    : "; the nearest it can get is " + route.steps().get(route.steps().size() - 1).to().toShortString())));
         }
-        return new Start(new Navigator(world, target, segments(from, plan.steps())), null);
+        return new Start(new Navigator(world, from, target, roads, route), null);
+    }
+
+    public static Start start(World world, BlockPos from, BlockPos target) {
+        return start(world, from, target, null);
     }
 
     public List<Segment> segments() {
@@ -78,15 +144,16 @@ public final class Navigator {
     static List<Segment> segments(BlockPos from, List<Planner.Step> steps) {
         List<Segment> out = new ArrayList<>();
         BlockPos at = from;
-        for (Planner.Step step : steps) {
+        for (int i = 0; i < steps.size(); i++) {
+            Planner.Step step = steps.get(i);
             Vec3 a = Vec3.atBottomCenterOf(at);
             Vec3 b = Vec3.atBottomCenterOf(step.to());
             Segment last = out.isEmpty() ? null : out.get(out.size() - 1);
             boolean straight = step.kind() == Planner.Kind.WALK || step.kind() == Planner.Kind.DIAGONAL;
             if (last != null && straight && last.kind() == step.kind() && sameWay(last.to().subtract(last.from()), b.subtract(a))) {
-                out.set(out.size() - 1, new Segment(last.kind(), last.from(), b, last.ticks() + step.ticks()));
+                out.set(out.size() - 1, new Segment(last.kind(), last.from(), b, last.ticks() + step.ticks(), last.first(), i));
             } else {
-                out.add(new Segment(step.kind(), a, b, step.ticks()));
+                out.add(new Segment(step.kind(), a, b, step.ticks(), i, i));
             }
             at = step.to();
         }
@@ -106,8 +173,7 @@ public final class Navigator {
             return end(avatar, new Outcome(false, "fell out of the world"));
         }
         if (index >= segments.size()) {
-            return end(avatar, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
-                    + Math.round(foreseen) + ")"));
+            return arrived(avatar);
         }
         Segment seg = segments.get(index);
         if (ticks == 0) {
@@ -167,22 +233,50 @@ public final class Navigator {
     }
 
     private Outcome next(AvatarEntity avatar) {
+        Segment done = segments.get(index);
+        for (int i = done.first(); i <= done.last(); i++) {
+            walked.add(steps.get(i));
+            trust(i, true);
+        }
         index++;
         ticks = 0;
-        return index >= segments.size() ? end(avatar, new Outcome(true, "arrived at " + target.toShortString() + " in " + total
-                + " ticks (foreseen " + Math.round(foreseen) + ")")) : null;
+        return index >= segments.size() ? arrived(avatar) : null;
+    }
+
+    private Outcome arrived(AvatarEntity avatar) {
+        if (roads != null && walked.size() == stepsFrom(origin)) {
+            roads.remember(world.level(), origin, walked);
+        }
+        return end(avatar, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
+                + Math.round(foreseen) + ")" + (fromRoad > 0 ? "; " + fromRoad + " of its moves by a known road" : "")));
+    }
+
+    /** Whether every move from the start was gone (no new way was looked for midway): only then is it a road. */
+    private int stepsFrom(BlockPos start) {
+        return replans == 0 ? steps.size() : -1;
+    }
+
+    private void trust(int step, boolean ok) {
+        Roads.Piece piece = pieceOf == null ? null : pieceOf.get(step);
+        if (piece != null && roads != null) {
+            roads.ran(world.level(), piece, ok);
+        }
     }
 
     /** Looks for a new way from where the body is, twice at most; then gives up with the reason. */
     private Outcome replan(AvatarEntity avatar, String why) {
         BlockPos here = avatar.blockPosition();
+        if (index < segments.size()) {
+            Segment failed = segments.get(index);
+            for (int i = failed.first(); i <= failed.last(); i++) {
+                trust(i, false);
+            }
+        }
         if (replans < MOST_REPLANS && avatar.onGround() && world.standable(here)) {
             replans++;
-            Planner.Plan plan = new Planner(world).plan(here, target);
-            if (plan.complete()) {
-                segments = segments(here, plan.steps());
-                index = 0;
-                ticks = 0;
+            Route route = route(world, here, target, roads);
+            if (route != null && route.pieces() != null) {
+                follow(here, route);
                 return segments.isEmpty() ? end(avatar, new Outcome(true, "arrived at " + target.toShortString())) : null;
             }
         }
