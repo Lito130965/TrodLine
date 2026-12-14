@@ -57,6 +57,13 @@ public final class Physics {
             this.onGround = onGround;
         }
 
+        /** A body standing still on the ground: the game pulls it down every tick and the ground stops it. */
+        public static State standing(double x, double y, double z) {
+            State s = new State(x, y, z, true);
+            s.vy = -GRAVITY * DRAG_Y;
+            return s;
+        }
+
         public State copy() {
             State s = new State(x, y, z, onGround);
             s.vx = vx;
