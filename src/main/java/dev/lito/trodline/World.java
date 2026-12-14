@@ -115,6 +115,23 @@ public final class World implements Physics.Terrain {
         return BlockPos.containing(x, y + 0.5, z);
     }
 
+    /** A cell a body can swim in: water at the feet, nothing solid. */
+    public boolean swimmable(BlockPos feet) {
+        BlockPos pos = feet;
+        return level.getFluidState(pos).is(FluidTags.WATER) && level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()
+                && open(feet.getX(), feet.getY() + 1, feet.getZ()) | level.getFluidState(feet.above()).is(FluidTags.WATER);
+    }
+
+    /** The cell the body is in: the water cell it swims in, or the cell it stands in. */
+    public static BlockPos bodyCell(World world, double x, double y, double z) {
+        BlockPos feet = BlockPos.containing(x, y, z);
+        if (world.swimmable(feet)) {
+            return feet;
+        }
+        BlockPos cell = cellOf(x, y, z);
+        return cell;
+    }
+
     public boolean water(BlockPos pos) {
         return level.getFluidState(pos).is(FluidTags.WATER);
     }

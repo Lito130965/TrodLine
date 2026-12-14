@@ -20,7 +20,11 @@ import net.minecraft.util.Mth;
 public final class Planner {
     /** The kinds of move between two standing cells. */
     public enum Kind {
-        WALK, DIAGONAL, ASCEND, DESCEND, JUMP
+        WALK, DIAGONAL, ASCEND, DESCEND, JUMP,
+        /** Swimming from water cell to water cell, or into water from the bank. */
+        SWIM,
+        /** Climbing out of water onto the bank. */
+        EXIT
     }
 
     /** One move: to this standing cell, by this kind, in about this many ticks. */
@@ -105,8 +109,39 @@ public final class Planner {
         return steps;
     }
 
+    /** Ticks to swim one block, about: swimming is slower than walking and the model does not foresee it exactly. */
+    static final double SWIM_BLOCK = 8;
+    /** Ticks to climb out onto the bank. */
+    static final double EXIT_TICKS = 12;
+
+    /** The moves from a water cell: on through the water, or out onto a bank no higher than a jump from it. */
+    private List<Step> swims(BlockPos at) {
+        List<Step> moves = new ArrayList<>();
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            BlockPos next = at.relative(d);
+            if (!world.loaded(next)) {
+                continue;
+            }
+            for (int dy = 1; dy >= -1; dy--) {
+                BlockPos cell = next.above(dy);
+                if (world.swimmable(cell) && (dy <= 0 || world.swimmable(at.above()))) {
+                    moves.add(new Step(cell, Kind.SWIM, SWIM_BLOCK));
+                    break;
+                }
+                if (world.standable(cell) && world.floor(cell) - at.getY() <= 1.2 && world.open(at.getX(), at.getY() + 2, at.getZ())) {
+                    moves.add(new Step(cell, Kind.EXIT, EXIT_TICKS));
+                    break;
+                }
+            }
+        }
+        return moves;
+    }
+
     /** The moves a body standing at this cell can make, judged by the heights it stands on, not just the cells. */
     List<Step> moves(BlockPos at) {
+        if (world.swimmable(at)) {
+            return swims(at);
+        }
         List<Step> moves = new ArrayList<>();
         double here = world.floor(at);
         for (Direction d : Direction.Plane.HORIZONTAL) {
@@ -127,6 +162,8 @@ public final class Planner {
                 } else if (rise >= -(MOST_FALL + 0.5)) {
                     moves.add(new Step(land, Kind.DESCEND, SPRINT_BLOCK + fallTicks((int) Math.ceil(-rise))));
                 }
+            } else if (water(next) != null) {
+                moves.add(new Step(water(next), Kind.SWIM, SWIM_BLOCK));
             } else if (open(next, 0, 2)) {
                 jumpsOver(at, d, moves);
             }
@@ -173,6 +210,20 @@ public final class Planner {
             }
         }
         return true;
+    }
+
+    /** The water cell a body walking off into this column comes to swim in, if the column holds water within a drop. */
+    private BlockPos water(BlockPos next) {
+        for (int down = 0; down <= MOST_FALL; down++) {
+            BlockPos cell = next.below(down);
+            if (world.swimmable(cell)) {
+                return cell;
+            }
+            if (!world.open(cell.getX(), cell.getY(), cell.getZ())) {
+                return null;
+            }
+        }
+        return null;
     }
 
     /** Ticks to fall this many blocks: the same gravity as the model. */

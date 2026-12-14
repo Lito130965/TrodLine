@@ -178,7 +178,8 @@ public final class Navigator {
         Segment seg = segments.get(index);
         if (ticks == 0) {
             leftGround = false;
-            if (horizontal(avatar.position(), seg.from()) > START_SLACK || Math.abs(avatar.getY() - seg.from().y) > 0.6) {
+            boolean wet = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT || avatar.isInWater();
+            if (horizontal(avatar.position(), seg.from()) > START_SLACK || Math.abs(avatar.getY() - seg.from().y) > (wet ? 1.0 : 0.6)) {
                 return replan(avatar, "it was at " + fmt(avatar.position()) + ", not at the segment's start " + fmt(seg.from()));
             }
         }
@@ -212,6 +213,19 @@ public final class Navigator {
                 }
                 Input keys = Input.walk(yaw);
                 avatar.drive(seg.kind() == Planner.Kind.ASCEND && avatar.onGround() ? keys.jumping() : keys);
+            }
+            case SWIM -> {
+                // Swimming: forward with the jump key held keeps the head up; done over the cell's middle.
+                if (left < 0.4 && Math.abs(avatar.getY() - seg.to().y) < 1.0) {
+                    return next(avatar);
+                }
+                avatar.drive(Input.walk(yaw).jumping());
+            }
+            case EXIT -> {
+                if (avatar.onGround() && onLevel(avatar, seg) && left < 0.6) {
+                    return next(avatar);
+                }
+                avatar.drive(Input.walk(yaw).jumping());
             }
             case JUMP -> {
                 if (!avatar.onGround()) {
@@ -272,7 +286,8 @@ public final class Navigator {
                 trust(i, false);
             }
         }
-        if (replans < MOST_REPLANS && avatar.onGround() && world.standable(here)) {
+        here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
+        if (replans < MOST_REPLANS && (avatar.onGround() && world.standable(here) || world.swimmable(here))) {
             replans++;
             Route route = route(world, here, target, roads);
             if (route != null && route.pieces() != null) {
