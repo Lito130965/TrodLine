@@ -65,12 +65,29 @@ public final class World implements Physics.Terrain {
                 && !state.isBurning(level, pos) && !(state.getBlock() instanceof net.minecraft.world.level.block.SweetBerryBushBlock);
     }
 
-    /** The top of a cell's collision, 0 when it has none (a fence's or wall's is 1.5). */
+    /**
+     * The top of what in this cell holds up a body standing in its middle: the cell's collision boxes under the body's
+     * footprint, 0 when none (a fence's or wall's is 1.5; an open trapdoor's panel at the cell's side holds nobody up,
+     * the body drops past it).
+     */
     public double top(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
         net.minecraft.world.phys.shapes.VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
-        return shape.isEmpty() ? 0 : shape.max(net.minecraft.core.Direction.Axis.Y);
+        if (shape.isEmpty()) {
+            return 0;
+        }
+        double top = 0;
+        for (net.minecraft.world.phys.AABB box : shape.toAabbs()) {
+            if (box.maxX > FOOT_FROM && box.minX < FOOT_TO && box.maxZ > FOOT_FROM && box.minZ < FOOT_TO) {
+                top = Math.max(top, box.maxY);
+            }
+        }
+        return top;
     }
+
+    /** The body's footprint standing in a cell's middle, in the cell's own coordinates. */
+    private static final double FOOT_FROM = 0.5 - Physics.HALF_WIDTH;
+    private static final double FOOT_TO = 0.5 + Physics.HALF_WIDTH;
 
     /** A cell with only a thin layer in it (a carpet, a snow layer): a body stands in it, on the layer. */
     private boolean thin(int x, int y, int z) {

@@ -25,6 +25,10 @@ public final class Navigator {
 
     /** How far from a segment's start the body may be and still begin it. */
     private static final double START_SLACK = 0.8;
+    /** How far up or down from a swim's start the body may be: it bobs on the surface. */
+    private static final double WET_SLACK = 1.3;
+    /** Ticks a body still in the air at a segment's start is given to come down. */
+    private static final int MOST_SETTLING = 20;
     /** Close enough to a segment's end to go on to the next. */
     private static final double PASS = 0.35;
     /** A segment may take this many times its foreseen ticks, plus a little, before it counts as failed. */
@@ -46,6 +50,7 @@ public final class Navigator {
     private int index;
     private int ticks;
     private Drive drive = new Drive();
+    private int settling;
     /** The cell the way now followed starts from. */
     private BlockPos routeStart;
     /** Each segment's foreseen ticks by the model, and how each one went (kind, ticks taken / foreseen), for calibrating. */
@@ -69,6 +74,7 @@ public final class Navigator {
 
     private void follow(BlockPos from, Route route) {
         routeStart = from;
+        settling = 0;
         steps = route.steps();
         pieceOf = route.pieces();
         segments = segments(from, steps);
@@ -193,9 +199,17 @@ public final class Navigator {
         if (ticks == 0) {
             drive = new Drive();
             boolean wet = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT || avatar.isInWater();
-            if (horizontal(avatar.position(), seg.from()) > START_SLACK || Math.abs(avatar.getY() - seg.from().y) > (wet ? 1.0 : 0.6)) {
+            boolean near = horizontal(avatar.position(), seg.from()) <= START_SLACK;
+            if (!near || Math.abs(avatar.getY() - seg.from().y) > (wet ? WET_SLACK : 0.6)) {
+                // Still in the air from the move before (a climb out, a hop): let it come down before judging.
+                if (near && !avatar.onGround() && !avatar.isInWater() && settling < MOST_SETTLING) {
+                    settling++;
+                    avatar.drive(Input.still(avatar.getYRot()));
+                    return null;
+                }
                 return replan(avatar, "it was at " + fmt(avatar.position()) + ", not at the segment's start " + fmt(seg.from()), false);
             }
+            settling = 0;
         }
         ticks++;
         double expected = Math.max(seg.ticks(), foreseenEach[index]);
