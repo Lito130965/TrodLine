@@ -151,6 +151,11 @@ public final class Planner {
 
     /** Ticks to swim one block on still water, as measured (4 to 14 as the body bobs, 9 on average): the model has no water. */
     static final double SWIM_BLOCK = 9;
+    /**
+     * Ticks to swim one block with a block right over the water's surface (leaves, a bridge): the head bumps it and
+     * the body cannot float up, as measured (21 to 31).
+     */
+    static final double SWIM_LOW = 27;
     /** Ticks to come to the middle of the water cell once in it, as measured: none, the drive counts it done on the way down. */
     static final double SWIM_SETTLE = 0;
     /** Ticks to climb out onto the bank, as measured (13 to 21). */
@@ -167,7 +172,7 @@ public final class Planner {
             for (int dy = 1; dy >= -1; dy--) {
                 BlockPos cell = next.above(dy);
                 if (world.swimmable(cell) && (dy <= 0 || world.swimmable(at.above()))) {
-                    moves.add(new Step(cell, Kind.SWIM, SWIM_BLOCK));
+                    moves.add(new Step(cell, Kind.SWIM, world.open(cell.getX(), cell.getY() + 2, cell.getZ()) ? SWIM_BLOCK : SWIM_LOW));
                     break;
                 }
                 if (world.standable(cell) && world.floor(cell) - at.getY() <= 1.2 && world.open(at.getX(), at.getY() + 2, at.getZ())) {
