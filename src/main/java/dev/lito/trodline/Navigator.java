@@ -45,7 +45,12 @@ public final class Navigator {
     private List<Segment> segments;
     private int index;
     private int ticks;
-    private boolean leftGround;
+    private Drive drive = new Drive();
+    /** The cell the way now followed starts from. */
+    private BlockPos routeStart;
+    /** Each segment's foreseen ticks by the model, and how each one went (kind, ticks taken / foreseen), for calibrating. */
+    private double[] foreseenEach;
+    private final List<String> went = new ArrayList<>();
     private int replans;
     private int total;
     private double foreseen;
@@ -56,7 +61,6 @@ public final class Navigator {
         this.target = target;
         this.roads = roads;
         follow(origin, route);
-        this.foreseen = segments.stream().mapToDouble(Segment::ticks).sum();
     }
 
     /** A way to follow: its moves, and the road piece each came from. */
@@ -64,12 +68,22 @@ public final class Navigator {
     }
 
     private void follow(BlockPos from, Route route) {
+        routeStart = from;
         steps = route.steps();
         pieceOf = route.pieces();
         segments = segments(from, steps);
         index = 0;
         ticks = 0;
         fromRoad = (int) pieceOf.stream().filter(java.util.Objects::nonNull).count();
+        foreseenEach = new double[segments.size()];
+        int model = forecast(world, segments, foreseenEach);
+        if (model < 0) {
+            for (int i = 0; i < segments.size(); i++) {
+                foreseenEach[i] = segments.get(i).ticks();
+            }
+        }
+        // After a new way midway, what it foresees comes on top of the ticks gone already.
+        foreseen = total + (model >= 0 ? model : segments.stream().mapToDouble(Segment::ticks).sum());
     }
 
     /** The quicker of a way worked out afresh and one along a known road (joined and left by short ways of its own). */
@@ -177,77 +191,161 @@ public final class Navigator {
         }
         Segment seg = segments.get(index);
         if (ticks == 0) {
-            leftGround = false;
+            drive = new Drive();
             boolean wet = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT || avatar.isInWater();
             if (horizontal(avatar.position(), seg.from()) > START_SLACK || Math.abs(avatar.getY() - seg.from().y) > (wet ? 1.0 : 0.6)) {
-                return replan(avatar, "it was at " + fmt(avatar.position()) + ", not at the segment's start " + fmt(seg.from()));
+                return replan(avatar, "it was at " + fmt(avatar.position()) + ", not at the segment's start " + fmt(seg.from()), false);
             }
         }
         ticks++;
-        if (ticks > seg.ticks() * SLOW + GRACE) {
+        double expected = Math.max(seg.ticks(), foreseenEach[index]);
+        if (ticks > limit(expected)) {
             return replan(avatar, seg.kind().name().toLowerCase() + " to " + fmt(seg.to()) + " took over " + (ticks - 1) + " ticks (foreseen "
-                    + Math.round(seg.ticks()) + ")");
+                    + Math.round(expected) + ")", true);
         }
-        boolean last = index == segments.size() - 1;
-        float yaw = Planner.yaw(seg.to().x - avatar.getX(), seg.to().z - avatar.getZ());
-        double left = horizontal(avatar.position(), seg.to());
-        Physics.State now = state(avatar);
-        switch (seg.kind()) {
-            case WALK, DIAGONAL -> {
-                if (last) {
-                    if (left < PASS && speed(avatar) < 0.05) {
-                        return next(avatar);
-                    }
-                    Input keys = coastsTo(now, yaw, left) ? Input.still(yaw) : Input.sprint(yaw);
-                    avatar.drive(keys);
-                } else {
-                    if (left < PASS || passed(avatar.position(), seg)) {
-                        return next(avatar);
-                    }
-                    avatar.drive(Input.sprint(yaw));
-                }
-            }
-            case ASCEND, DESCEND -> {
-                if (avatar.onGround() && onLevel(avatar, seg) && left < 0.5) {
-                    return next(avatar);
-                }
-                Input keys = Input.walk(yaw);
-                avatar.drive(seg.kind() == Planner.Kind.ASCEND && avatar.onGround() ? keys.jumping() : keys);
-            }
-            case SWIM -> {
-                // Swimming: forward with the jump key held keeps the head up; done over the cell's middle.
-                if (left < 0.4 && Math.abs(avatar.getY() - seg.to().y) < 1.0) {
-                    return next(avatar);
-                }
-                avatar.drive(Input.walk(yaw).jumping());
-            }
-            case EXIT -> {
-                if (avatar.onGround() && onLevel(avatar, seg) && left < 0.6) {
-                    return next(avatar);
-                }
-                avatar.drive(Input.walk(yaw).jumping());
-            }
-            case JUMP -> {
-                if (!avatar.onGround()) {
-                    leftGround = true;
-                } else if (leftGround) {
-                    if (onLevel(avatar, seg)) {
-                        return next(avatar);
-                    }
-                    return replan(avatar, "the jump to " + fmt(seg.to()) + " landed at " + fmt(avatar.position()));
-                }
-                Input keys = Input.sprint(yaw);
-                if (avatar.onGround() && Planner.leavesGround(now, keys, world)) {
-                    keys = keys.jumping();
-                }
-                avatar.drive(keys);
-            }
+        Input keys = drive.keys(seg, index == segments.size() - 1, state(avatar), avatar.isInWater(), world);
+        if (keys == Drive.DONE) {
+            return next(avatar);
         }
+        if (keys == Drive.MISSED) {
+            return replan(avatar, "the jump to " + fmt(seg.to()) + " landed at " + fmt(avatar.position()), true);
+        }
+        avatar.drive(keys);
         return null;
+    }
+
+    private static double limit(double foreseen) {
+        return foreseen * SLOW + GRACE;
+    }
+
+    /**
+     * The keys for one tick of a segment, worked out from the body's state alone, so the avatar is driven and its
+     * time foreseen by the same hands.
+     */
+    static final class Drive {
+        /** The segment is done: on to the next. */
+        static final Input DONE = Input.still(0);
+        /** A jump came down off its cell. */
+        static final Input MISSED = Input.still(0);
+        private boolean leftGround;
+
+        Input keys(Segment seg, boolean last, Physics.State s, boolean wet, Physics.Terrain terrain) {
+            float yaw = Planner.yaw(seg.to().x - s.x, seg.to().z - s.z);
+            double left = Math.hypot(seg.to().x - s.x, seg.to().z - s.z);
+            switch (seg.kind()) {
+                case WALK, DIAGONAL -> {
+                    if (last) {
+                        if (left < PASS && Math.hypot(s.vx, s.vz) < 0.05) {
+                            return DONE;
+                        }
+                        return coastsTo(s, yaw, left, terrain) ? Input.still(yaw) : Input.sprint(yaw);
+                    }
+                    if (left < PASS || passed(s, seg)) {
+                        return DONE;
+                    }
+                    return Input.sprint(yaw);
+                }
+                case ASCEND, DESCEND -> {
+                    if (s.onGround && onLevel(s, seg) && left < 0.5) {
+                        return DONE;
+                    }
+                    Input keys = Input.walk(yaw);
+                    return seg.kind() == Planner.Kind.ASCEND && s.onGround ? keys.jumping() : keys;
+                }
+                case SWIM -> {
+                    // Off the bank by walking; in the water forward with the jump key held, which keeps the head up.
+                    if (left < 0.4 && Math.abs(s.y - seg.to().y) < 1.0) {
+                        return DONE;
+                    }
+                    return wet ? Input.walk(yaw).jumping() : Input.walk(yaw);
+                }
+                case EXIT -> {
+                    if (s.onGround && onLevel(s, seg) && left < 0.6) {
+                        return DONE;
+                    }
+                    return Input.walk(yaw).jumping();
+                }
+                case JUMP -> {
+                    if (!s.onGround) {
+                        leftGround = true;
+                    } else if (leftGround) {
+                        return onLevel(s, seg) ? DONE : MISSED;
+                    }
+                    Input keys = Input.sprint(yaw);
+                    return s.onGround && Planner.leavesGround(s, keys, terrain) ? keys.jumping() : keys;
+                }
+            }
+            return DONE;
+        }
+    }
+
+    /**
+     * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the avatar
+     * (its speeding up, slowing down and turning between segments included); the model has no water, so a swim or a
+     * climb out counts its measured ticks. Each segment's foreseen ticks go into the array. -1 when the model does not
+     * get through (then the moves' own ticks stand).
+     */
+    static int forecast(World world, List<Segment> segments, double[] each) {
+        if (segments.isEmpty()) {
+            return 0;
+        }
+        Physics.State s = standing(world, segments.get(0).from());
+        Input held = Input.still(0);
+        Drive drive = new Drive();
+        int total = 0;
+        int index = 0;
+        int ticks = 0;
+        while (true) {
+            total++;
+            if (index >= segments.size()) {
+                return total;
+            }
+            Segment seg = segments.get(index);
+            if (ticks == 0) {
+                drive = new Drive();
+                if (seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT) {
+                    int t = (int) Math.round(seg.ticks());
+                    each[index] = t;
+                    total += t - 1;
+                    s = standing(world, seg.to());
+                    held = Input.still(0);
+                    index++;
+                    continue;
+                }
+            }
+            ticks++;
+            if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
+                return -1;
+            }
+            Input keys = drive.keys(seg, index == segments.size() - 1, s, false, world);
+            if (keys == Drive.MISSED) {
+                return -1;
+            }
+            if (keys == Drive.DONE) {
+                each[index] = ticks;
+                index++;
+                ticks = 0;
+                if (index >= segments.size()) {
+                    return total;
+                }
+            } else {
+                held = keys;
+            }
+            Physics.step(s, held, world);
+        }
+    }
+
+    /** Longest way the model drives through before it gives up foreseeing. */
+    private static final int MOST_FORECAST = 20_000;
+
+    private static Physics.State standing(World world, Vec3 at) {
+        BlockPos cell = BlockPos.containing(at.x, at.y + 0.01, at.z);
+        return Physics.State.standing(at.x, world.standable(cell) ? world.floor(cell) : at.y, at.z);
     }
 
     private Outcome next(AvatarEntity avatar) {
         Segment done = segments.get(index);
+        went.add(done.kind().name().toLowerCase() + " " + ticks + "/" + Math.round(foreseenEach[index]));
         for (int i = done.first(); i <= done.last(); i++) {
             walked.add(steps.get(i));
             trust(i, true);
@@ -261,8 +359,11 @@ public final class Navigator {
         if (roads != null && walked.size() == stepsFrom(origin)) {
             roads.remember(world.level(), origin, walked);
         }
+        dev.aiassist.AiAssist.LOGGER.info("[nav] arrived in {} ticks (foreseen {}), {} new ways; segments taken/foreseen: {}", total,
+                Math.round(foreseen), replans, went);
         return end(avatar, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
-                + Math.round(foreseen) + ")" + (fromRoad > 0 ? "; " + fromRoad + " of its moves by a known road" : "")));
+                + Math.round(foreseen) + ")" + (fromRoad > 0 ? "; " + fromRoad + " of its moves by a known road" : "")
+                + (replans > 0 ? "; found a new way " + replans + (replans == 1 ? " time" : " times") + " midway" : "")));
     }
 
     /** Whether every move from the start was gone (no new way was looked for midway): only then is it a road. */
@@ -277,16 +378,32 @@ public final class Navigator {
         }
     }
 
-    /** Looks for a new way from where the body is, twice at most; then gives up with the reason. */
-    private Outcome replan(AvatarEntity avatar, String why) {
-        BlockPos here = World.cellOf(avatar.getX(), avatar.getY(), avatar.getZ());
+    /**
+     * Looks for a new way from where the body is, twice at most; then gives up with the reason. When the segment
+     * itself failed (it took too long, a jump came down wrong), the move it was making when it failed is left out of
+     * every way looked for a while, so the new way goes round it.
+     */
+    private Outcome replan(AvatarEntity avatar, String why, boolean moveFailed) {
+        dev.aiassist.AiAssist.LOGGER.info("[nav] {} after {} ticks; segments taken/foreseen so far: {}", why, total, went);
         if (index < segments.size()) {
             Segment failed = segments.get(index);
             for (int i = failed.first(); i <= failed.last(); i++) {
                 trust(i, false);
             }
+            if (moveFailed) {
+                int worst = failed.first();
+                double nearest = Double.MAX_VALUE;
+                for (int i = failed.first(); i <= failed.last(); i++) {
+                    double d = horizontal(avatar.position(), Vec3.atBottomCenterOf(stepFrom(i)));
+                    if (d < nearest) {
+                        nearest = d;
+                        worst = i;
+                    }
+                }
+                Planner.Failed.add(world.level(), stepFrom(worst), steps.get(worst).to());
+            }
         }
-        here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
+        BlockPos here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
         if (replans < MOST_REPLANS && (avatar.onGround() && world.standable(here) || world.swimmable(here))) {
             replans++;
             Route route = route(world, here, target, roads);
@@ -298,32 +415,37 @@ public final class Navigator {
         return end(avatar, new Outcome(false, why + "; stopped at " + here.toShortString()));
     }
 
+    /** The cell a move of the way starts from. */
+    private BlockPos stepFrom(int step) {
+        return step == 0 ? routeStart : steps.get(step - 1).to();
+    }
+
     private Outcome end(AvatarEntity avatar, Outcome outcome) {
         avatar.drive(null);
         return outcome;
     }
 
     /** Whether letting go of the keys now leaves the body at the end, by its slowing down in the model. */
-    private boolean coastsTo(Physics.State s, float yaw, double left) {
+    private static boolean coastsTo(Physics.State s, float yaw, double left, Physics.Terrain terrain) {
         Physics.State c = s.copy();
         double x0 = c.x;
         double z0 = c.z;
         for (int t = 0; t < 30 && (Math.abs(c.vx) > 0.003 || Math.abs(c.vz) > 0.003); t++) {
-            Physics.step(c, Input.still(yaw), world);
+            Physics.step(c, Input.still(yaw), terrain);
         }
         return Math.hypot(c.x - x0, c.z - z0) >= left - 0.1;
     }
 
-    private static boolean passed(Vec3 at, Segment seg) {
+    private static boolean passed(Physics.State s, Segment seg) {
         Vec3 along = seg.to().subtract(seg.from());
-        Vec3 done = at.subtract(seg.from());
+        Vec3 done = new Vec3(s.x, s.y, s.z).subtract(seg.from());
         double len = Math.hypot(along.x, along.z);
         return len > 0 && (done.x * along.x + done.z * along.z) / len >= len;
     }
 
     /** Whether the body stands in the segment's end cell's layer (on a slab or farmland it stands a little lower or higher). */
-    private static boolean onLevel(AvatarEntity avatar, Segment seg) {
-        return World.cellOf(avatar.getX(), avatar.getY(), avatar.getZ()).getY() == Mth.floor(seg.to().y + 0.01);
+    private static boolean onLevel(Physics.State s, Segment seg) {
+        return World.cellOf(s.x, s.y, s.z).getY() == Mth.floor(seg.to().y + 0.01);
     }
 
     private static Physics.State state(AvatarEntity avatar) {
@@ -333,11 +455,6 @@ public final class Navigator {
         s.vy = v.y;
         s.vz = v.z;
         return s;
-    }
-
-    private static double speed(AvatarEntity avatar) {
-        Vec3 v = avatar.getDeltaMovement();
-        return Math.hypot(v.x, v.z);
     }
 
     private static double horizontal(Vec3 a, Vec3 b) {

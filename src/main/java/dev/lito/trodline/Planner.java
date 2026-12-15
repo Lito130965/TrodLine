@@ -59,6 +59,43 @@ public final class Planner {
     private record Node(BlockPos pos, double cost, double estimate) {
     }
 
+    /**
+     * Moves the body tried and failed lately, kept a while per world and left out of every way looked for meanwhile,
+     * so a new way does not run into the same failure again (the place may change: a block broken, water drained).
+     */
+    public static final class Failed {
+        /** How long a failed move stays out: five minutes of game time. */
+        static final long KEEP = 6000;
+        private static final Map<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>, Map<Long, Long>> FAILED = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private Failed() {
+        }
+
+        private static long key(BlockPos from, BlockPos to) {
+            return from.asLong() * 31 + to.asLong();
+        }
+
+        public static void add(net.minecraft.world.level.Level level, BlockPos from, BlockPos to) {
+            FAILED.computeIfAbsent(level.dimension(), k -> new java.util.concurrent.ConcurrentHashMap<>()).put(key(from, to), level.getGameTime() + KEEP);
+        }
+
+        public static boolean has(net.minecraft.world.level.Level level, BlockPos from, BlockPos to) {
+            Map<Long, Long> failed = FAILED.get(level.dimension());
+            if (failed == null || failed.isEmpty()) {
+                return false;
+            }
+            Long until = failed.get(key(from, to));
+            if (until == null) {
+                return false;
+            }
+            if (until < level.getGameTime()) {
+                failed.remove(key(from, to));
+                return false;
+            }
+            return true;
+        }
+    }
+
     public Plan plan(BlockPos from, BlockPos to) {
         Map<BlockPos, Double> best = new HashMap<>();
         Map<BlockPos, Step> came = new HashMap<>();
@@ -84,6 +121,9 @@ public final class Planner {
                 nearest = node.pos;
             }
             for (Step step : moves(node.pos)) {
+                if (Failed.has(world.level(), node.pos, step.to())) {
+                    continue;
+                }
                 double cost = node.cost + step.ticks();
                 if (cost < best.getOrDefault(step.to(), Double.MAX_VALUE)) {
                     best.put(step.to(), cost);
@@ -109,10 +149,12 @@ public final class Planner {
         return steps;
     }
 
-    /** Ticks to swim one block, about: swimming is slower than walking and the model does not foresee it exactly. */
-    static final double SWIM_BLOCK = 8;
-    /** Ticks to climb out onto the bank. */
-    static final double EXIT_TICKS = 12;
+    /** Ticks to swim one block on still water, as measured (4 to 14 as the body bobs, 9 on average): the model has no water. */
+    static final double SWIM_BLOCK = 9;
+    /** Ticks to come to the middle of the water cell once in it, as measured: none, the drive counts it done on the way down. */
+    static final double SWIM_SETTLE = 0;
+    /** Ticks to climb out onto the bank, as measured (13 to 21). */
+    static final double EXIT_TICKS = 16;
 
     /** The moves from a water cell: on through the water, or out onto a bank no higher than a jump from it. */
     private List<Step> swims(BlockPos at) {
@@ -163,7 +205,10 @@ public final class Planner {
                     moves.add(new Step(land, Kind.DESCEND, SPRINT_BLOCK + fallTicks((int) Math.ceil(-rise))));
                 }
             } else if (water(next) != null) {
-                moves.add(new Step(water(next), Kind.SWIM, SWIM_BLOCK));
+                double ticks = enter(at, water(next));
+                if (ticks > 0) {
+                    moves.add(new Step(water(next), Kind.SWIM, ticks + SWIM_SETTLE));
+                }
             } else if (open(next, 0, 2)) {
                 jumpsOver(at, d, moves);
             }
@@ -212,8 +257,14 @@ public final class Planner {
         return true;
     }
 
-    /** The water cell a body walking off into this column comes to swim in, if the column holds water within a drop. */
+    /**
+     * The water cell a body walking off into this column comes to swim in, if the column holds water within a drop:
+     * the body goes in at its standing height, so the column needs room for its head there too.
+     */
     private BlockPos water(BlockPos next) {
+        if (!world.open(next.getX(), next.getY() + 1, next.getZ())) {
+            return null;
+        }
         for (int down = 0; down <= MOST_FALL; down++) {
             BlockPos cell = next.below(down);
             if (world.swimmable(cell)) {
@@ -225,6 +276,37 @@ public final class Planner {
         }
         return null;
     }
+
+    /** Most ticks a walk into water may take in the model. */
+    private static final int ENTER_TICKS = 30;
+
+    /**
+     * Tries the walk off the bank into the water in the model on the real blocks, as the jumps are tried: the ticks
+     * until the body is over the water cell and down in it, or 0 when something stops it (a block at the head's
+     * height, a lip it cannot walk over).
+     */
+    double enter(BlockPos at, BlockPos water) {
+        long key = at.asLong() * 31 + water.asLong() * 7 + 2;
+        Double known = jumps.get(key);
+        if (known != null) {
+            return known;
+        }
+        float yaw = yaw(water.getX() - at.getX(), water.getZ() - at.getZ());
+        Physics.State s = Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5);
+        double ticks = 0;
+        for (int t = 0; t < ENTER_TICKS; t++) {
+            Physics.step(s, Input.walk(yaw), world);
+            if (Mth.floor(s.x) == water.getX() && Mth.floor(s.z) == water.getZ() && s.y < water.getY() + WATER_TOP) {
+                ticks = t + 1;
+                break;
+            }
+        }
+        jumps.put(key, ticks);
+        return ticks;
+    }
+
+    /** A water source's top, about: a body below it is in the water. */
+    private static final double WATER_TOP = 0.9;
 
     /** Ticks to fall this many blocks: the same gravity as the model. */
     static double fallTicks(int blocks) {
