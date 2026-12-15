@@ -149,17 +149,20 @@ public final class Planner {
         return steps;
     }
 
-    /** Ticks to swim one block on still water, as measured (4 to 14 as the body bobs, 9 on average): the model has no water. */
-    static final double SWIM_BLOCK = 9;
+    /**
+     * Ticks to swim one block, as measured: 9 on still water in tests, 12 on average on the island's ponds (4 to 34 as the
+     * body bobs and the water flows). The model has no water.
+     */
+    static final double SWIM_BLOCK = 12;
     /**
      * Ticks to swim one block with a block right over the water's surface (leaves, a bridge): the head bumps it and
-     * the body cannot float up, as measured (21 to 31).
+     * the body cannot float up, as measured (21 to 61, 45 on average on the island).
      */
-    static final double SWIM_LOW = 27;
+    static final double SWIM_LOW = 45;
     /** Ticks to come to the middle of the water cell once in it, as measured: none, the drive counts it done on the way down. */
     static final double SWIM_SETTLE = 0;
-    /** Ticks to climb out onto the bank, as measured (13 to 21). */
-    static final double EXIT_TICKS = 16;
+    /** Ticks to climb out onto the bank, as measured (8 to 34, 20 on average). */
+    static final double EXIT_TICKS = 20;
 
     /** The moves from a water cell: on through the water, or out onto a bank no higher than a jump from it. */
     private List<Step> swims(BlockPos at) {
