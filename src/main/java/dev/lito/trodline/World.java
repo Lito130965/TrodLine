@@ -146,8 +146,27 @@ public final class World implements Physics.Terrain {
             return feet;
         }
         BlockPos cell = cellOf(x, y, z);
-        return cell;
+        if (world.standable(cell)) {
+            return cell;
+        }
+        // At an edge the middle of the body may be over nothing while a foot is on the next block: that is where it stands.
+        BlockPos best = cell;
+        double nearest = Double.MAX_VALUE;
+        for (double dx : new double[] {-FOOT, FOOT}) {
+            for (double dz : new double[] {-FOOT, FOOT}) {
+                BlockPos c = cellOf(x + dx, y, z + dz);
+                double d = Math.pow(c.getX() + 0.5 - x, 2) + Math.pow(c.getZ() + 0.5 - z, 2);
+                if (!c.equals(cell) && d < nearest && world.standable(c)) {
+                    best = c;
+                    nearest = d;
+                }
+            }
+        }
+        return best;
     }
+
+    /** Half the body's width: how far a foot reaches from its middle. */
+    private static final double FOOT = 0.29;
 
     public boolean water(BlockPos pos) {
         return level.getFluidState(pos).is(FluidTags.WATER);
