@@ -13,8 +13,7 @@ import net.minecraft.util.Mth;
 
 /**
  * Finds the quickest way for a body from one standing cell to another, as a player would go: walking (straight or
- * diagonally), stepping up a block with a jump, walking off a ledge of up to three blocks, and jumping gaps of up to
- * three blocks with a run. Every move is costed in game ticks, and every jump is tried in the physics model on the
+ * diagonally), stepping up a block with a jump, walking off a ledge of up to three blocks, and jumping gaps. Every move is costed in game ticks, and every jump is tried in the physics model on the
  * real blocks first, so the plan holds only moves the body can make.
  */
 public final class Planner {
@@ -37,23 +36,26 @@ public final class Planner {
     /** Ticks to sprint one block at full speed (0.2806 blocks a tick). */
     static final double SPRINT_BLOCK = 1 / 0.2806;
     private static final double DIAGONAL_BLOCK = SPRINT_BLOCK * Math.sqrt(2);
-    /** A step up costs the jump's airtime about. */
-    private static final double ASCEND_TICKS = 8;
     /** Highest drop it walks off. */
     public static final int MOST_FALL = 3;
     /** Widest gap it jumps. */
-    public static final int MOST_GAP = 3;
+    public static final int MOST_GAP = 4;
     /** Searching stops after this many cells, keeping the way to the nearest one reached. */
     private static final int MOST_SEARCHED = 30_000;
     /** The heuristic's ticks per block: a little under a running jump's, so it never overestimates. */
     private static final double HEURISTIC = 2.8;
-    private static final int JUMP_TICKS = 40;
 
     private final World world;
-    private final Map<Long, Double> jumps = new HashMap<>();
+    private final boolean allowGaps;
+    private final Map<Long, Double> waterEntries = new HashMap<>();
 
     public Planner(World world) {
+        this(world, true);
+    }
+
+    Planner(World world, boolean allowGaps) {
         this.world = world;
+        this.allowGaps = allowGaps;
     }
 
     private record Node(BlockPos pos, double cost, double estimate) {
@@ -205,11 +207,11 @@ public final class Planner {
                 if (rise <= Physics.STEP && rise >= -Physics.STEP) {
                     moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK));
                 } else if (rise > Physics.STEP) {
-                    double ticks = world.open(at.getX(), at.getY() + 2, at.getZ()) ? leap(at, land, false) : 0;
+                    double ticks = jumpTicks(at, land);
                     if (ticks > 0) {
                         moves.add(new Step(land, Kind.ASCEND, ticks));
                     }
-                } else if (rise >= -(MOST_FALL + 0.5)) {
+                } else if (rise >= -MOST_FALL) {
                     moves.add(new Step(land, Kind.DESCEND, SPRINT_BLOCK + fallTicks((int) Math.ceil(-rise))));
                 }
             } else if (water(next) != null) {
@@ -217,8 +219,9 @@ public final class Planner {
                 if (ticks > 0) {
                     moves.add(new Step(water(next), Kind.SWIM, ticks + SWIM_SETTLE));
                 }
-            } else if (open(next, 0, 2)) {
-                jumpsOver(at, d, moves);
+            }
+            if (allowGaps && (land == null || world.floor(land) < here - Physics.STEP) && open(next, 0, 1)) {
+                jumpsOver(at, d.getStepX(), d.getStepZ(), moves);
             }
         }
         // Diagonals on about level ground, when both corners are clear for the whole body.
@@ -227,6 +230,10 @@ public final class Planner {
             Direction a = around[i];
             Direction b = around[(i + 1) % 4];
             BlockPos next = at.relative(a).relative(b);
+            if (allowGaps && world.loaded(next) && !world.standable(next) && open(next, 0, 1)
+                    && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
+                jumpsOver(at, next.getX() - at.getX(), next.getZ() - at.getZ(), moves);
+            }
             if (world.loaded(next) && world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP
                     && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
                 moves.add(new Step(next, Kind.DIAGONAL, DIAGONAL_BLOCK));
@@ -295,7 +302,7 @@ public final class Planner {
      */
     double enter(BlockPos at, BlockPos water) {
         long key = at.asLong() * 31 + water.asLong() * 7 + 2;
-        Double known = jumps.get(key);
+        Double known = waterEntries.get(key);
         if (known != null) {
             return known;
         }
@@ -309,7 +316,7 @@ public final class Planner {
                 break;
             }
         }
-        jumps.put(key, ticks);
+        waterEntries.put(key, ticks);
         return ticks;
     }
 
@@ -329,84 +336,30 @@ public final class Planner {
         return t;
     }
 
-    /** Jumps across a gap of 1 to 3 cells in this direction, onto any ground the jump reaches (tried in the model). */
-    private void jumpsOver(BlockPos at, Direction d, List<Step> moves) {
-        for (int gap = 1; gap <= MOST_GAP; gap++) {
-            BlockPos over = at.relative(d, gap);
-            // The air the jump goes through: the gap's cells from the feet to above the head at the top of the arc.
-            if (!open(over, 0, 2)) {
-                return;
+    /** Consider each landing, including jumps over a walkable depression. Physics decides reach. */
+    private void jumpsOver(BlockPos at, int dx, int dz, List<Step> moves) {
+        for (int distance = 2; distance * Math.hypot(dx, dz) <= MOST_GAP + 1; distance++) {
+            BlockPos column = at.offset(dx * distance, 0, dz * distance);
+            if (!world.loaded(column)) {
+                break;
             }
-            for (int dy : new int[]{0, -1, 1, -2}) {
-                BlockPos land = at.relative(d, gap + 1).above(dy);
-                if (!world.loaded(land) || !world.standable(land)) {
-                    continue;
-                }
-                double ticks = leap(at, land, true);
+            BlockPos land = landing(at, column);
+            if (land != null) {
+                double ticks = jumpTicks(at, land);
                 if (ticks > 0) {
                     moves.add(new Step(land, Kind.JUMP, ticks));
-                    return;
                 }
             }
-        }
-    }
-
-    /**
-     * Tries a jump in the model on the real blocks: up onto a higher cell from a standstill (walking), or across a gap
-     * with a run (sprinting from the cell behind when there is one), jumping on the last tick on the ground. The ticks
-     * it takes, or 0 when the body does not come to stand in the cell.
-     */
-    double leap(BlockPos at, BlockPos land, boolean run) {
-        long key = at.asLong() * 31 + land.asLong() * 7 + (run ? 1 : 0);
-        Double known = jumps.get(key);
-        if (known != null) {
-            return known;
-        }
-        double dx = land.getX() - at.getX();
-        double dz = land.getZ() - at.getZ();
-        float yaw = yaw(dx, dz);
-        BlockPos start = at;
-        if (run) {
-            Direction back = Direction.getNearest(-dx, 0, -dz);
-            if (world.standable(at.relative(back)) && Math.abs(world.floor(at.relative(back)) - world.floor(at)) <= Physics.STEP) {
-                start = at.relative(back);
-            }
-        }
-        Physics.State s = Physics.State.standing(start.getX() + 0.5, world.floor(start), start.getZ() + 0.5);
-        double ticks = 0;
-        boolean left = false;
-        for (int t = 0; t < JUMP_TICKS; t++) {
-            Input keys = run ? Input.sprint(yaw) : Input.walk(yaw);
-            if (s.onGround && (!run || leavesGround(s, keys, world))) {
-                keys = keys.jumping();
-            }
-            Physics.step(s, keys, world);
-            if (!s.onGround) {
-                left = true;
-            } else if (left) {
-                // The first landing tells: in the cell, or short of it (back where it was, or lower).
-                boolean there = World.cellOf(s.x, s.y, s.z).getY() == land.getY() && overlaps(s, land);
-                ticks = there ? t + 1 : 0;
-                break;
-            }
-            if (run && s.horizontalCollision) {
+            if (!open(column, 0, 1)) {
                 break;
             }
         }
-        jumps.put(key, ticks);
-        return ticks;
     }
 
-    /** Whether one more tick under these keys would take the body off the ground: the last moment to jump. */
-    static boolean leavesGround(Physics.State s, Input keys, Physics.Terrain terrain) {
-        Physics.State next = s.copy();
-        Physics.step(next, keys, terrain);
-        return !next.onGround;
-    }
-
-    private static boolean overlaps(Physics.State s, BlockPos cell) {
-        return s.x + Physics.HALF_WIDTH > cell.getX() && s.x - Physics.HALF_WIDTH < cell.getX() + 1
-                && s.z + Physics.HALF_WIDTH > cell.getZ() && s.z - Physics.HALF_WIDTH < cell.getZ() + 1;
+    private double jumpTicks(BlockPos at, BlockPos land) {
+        Physics.State start = Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5);
+        Jump jump = Jump.find(world, start, land);
+        return jump == null ? 0 : jump.ticks();
     }
 
     /** The game's facing toward a direction (0 = south). */

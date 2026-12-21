@@ -39,6 +39,7 @@ public final class Navigator {
     private final World world;
     private final BlockPos target;
     private final Roads roads;
+    private final boolean allowGaps;
     private final BlockPos origin;
     /** The moves of the way now followed, and for each the road piece it came from (null when worked out afresh). */
     private List<Planner.Step> steps;
@@ -60,11 +61,12 @@ public final class Navigator {
     private int total;
     private double foreseen;
 
-    private Navigator(World world, BlockPos origin, BlockPos target, Roads roads, Route route) {
+    private Navigator(World world, BlockPos origin, BlockPos target, Roads roads, Route route, boolean allowGaps) {
         this.world = world;
         this.origin = origin;
         this.target = target;
         this.roads = roads;
+        this.allowGaps = allowGaps;
         follow(origin, route);
     }
 
@@ -83,21 +85,15 @@ public final class Navigator {
         fromRoad = (int) pieceOf.stream().filter(java.util.Objects::nonNull).count();
         foreseenEach = new double[segments.size()];
         int model = forecast(world, segments, foreseenEach);
-        if (model < 0) {
-            for (int i = 0; i < segments.size(); i++) {
-                foreseenEach[i] = segments.get(i).ticks();
-            }
-        }
-        // After a new way midway, what it foresees comes on top of the ticks gone already.
-        foreseen = total + (model >= 0 ? model : segments.stream().mapToDouble(Segment::ticks).sum());
+        foreseen = model < 0 ? -1 : total + model;
     }
 
     /** The quicker of a way worked out afresh and one along a known road (joined and left by short ways of its own). */
-    private static Route route(World world, BlockPos from, BlockPos target, Roads roads) {
-        Planner planner = new Planner(world);
+    private static Route route(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps) {
+        Planner planner = new Planner(world, allowGaps);
         Planner.Plan direct = planner.plan(from, target);
         Route best = direct.complete() ? fresh(direct.steps()) : null;
-        if (roads != null) {
+        if (allowGaps && roads != null) {
             Optional<Roads.Stretch> stretch = roads.toward(world, from, target, planner);
             if (stretch.isPresent()) {
                 List<Roads.Piece> road = Roads.pieces(stretch.get());
@@ -136,16 +132,25 @@ public final class Navigator {
 
     /** A way from the cell the body stands in to the target cell (along known roads when quicker), or a reason there is none. */
     public static Start start(World world, BlockPos from, BlockPos target, Roads roads) {
+        return start(world, from, target, roads, true);
+    }
+
+    /** Incidental pickups must stay on connected ground, even when a remembered road crosses a gap. */
+    public static Start start(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps) {
         if (!world.standable(target)) {
             return new Start(null, new Outcome(false, target.toShortString() + " is not a place to stand (it needs ground under it and room for a body)"));
         }
-        Route route = route(world, from, target, roads);
+        Route route = route(world, from, target, roads, allowGaps);
         if (route == null || route.pieces() == null) {
             return new Start(null, new Outcome(false, "no way found to " + target.toShortString() + " by walking, climbing a block, dropping up to "
                     + Planner.MOST_FALL + " or jumping gaps up to " + Planner.MOST_GAP + (route == null || route.steps().isEmpty() ? ""
                     : "; the nearest it can get is " + route.steps().get(route.steps().size() - 1).to().toShortString())));
         }
-        return new Start(new Navigator(world, from, target, roads, route), null);
+        Navigator navigator = new Navigator(world, from, target, roads, route, allowGaps);
+        if (navigator.foreseen < 0) {
+            return new Start(null, new Outcome(false, "could not safely simulate the way to " + target.toShortString()));
+        }
+        return new Start(navigator, null);
     }
 
     public static Start start(World world, BlockPos from, BlockPos target) {
@@ -211,6 +216,9 @@ public final class Navigator {
             }
             settling = 0;
         }
+        if (!supportAhead(avatar, seg)) {
+            return replan(avatar, "ground changed ahead on the way to " + fmt(seg.to()), false);
+        }
         ticks++;
         double expected = Math.max(seg.ticks(), foreseenEach[index]);
         if (ticks > limit(expected)) {
@@ -222,10 +230,32 @@ public final class Navigator {
             return next(avatar);
         }
         if (keys == Drive.MISSED) {
-            return replan(avatar, "the jump to " + fmt(seg.to()) + " landed at " + fmt(avatar.position()), true);
+            return replan(avatar, "unsafe jump to " + fmt(seg.to()) + " from " + fmt(avatar.position()), true);
         }
         avatar.drive(keys);
         return null;
+    }
+
+    /** A straight run can cover many blocks. Check the next footholds while there is still room to brake. */
+    private boolean supportAhead(AvatarEntity avatar, Segment seg) {
+        if (seg.kind() == Planner.Kind.DESCEND) {
+            return world.standable(steps.get(seg.last()).to());
+        }
+        if (seg.kind() != Planner.Kind.WALK && seg.kind() != Planner.Kind.DIAGONAL) {
+            return true;
+        }
+        Vec3 position = avatar.position();
+        double progress = position.subtract(seg.from()).dot(seg.to().subtract(seg.from()))
+                / seg.to().distanceToSqr(seg.from());
+        int count = seg.last() - seg.first() + 1;
+        int first = seg.first() + Mth.clamp(Mth.floor(progress * count), 0, count - 1);
+        for (int step = first; step <= Math.min(first + 1, seg.last()); step++) {
+            BlockPos cell = steps.get(step).to();
+            if (!world.loaded(cell) || !world.standable(cell)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static double limit(double foreseen) {
@@ -243,7 +273,7 @@ public final class Navigator {
         static final Input MISSED = Input.still(0);
         private boolean leftGround;
 
-        Input keys(Segment seg, boolean last, Physics.State s, boolean wet, Physics.Terrain terrain) {
+        Input keys(Segment seg, boolean last, Physics.State s, boolean wet, World terrain) {
             float yaw = Planner.yaw(seg.to().x - s.x, seg.to().z - s.z);
             double left = Math.hypot(seg.to().x - s.x, seg.to().z - s.z);
             switch (seg.kind()) {
@@ -259,12 +289,11 @@ public final class Navigator {
                     }
                     return Input.sprint(yaw);
                 }
-                case ASCEND, DESCEND -> {
+                case DESCEND -> {
                     if (s.onGround && onLevel(s, seg) && left < 0.5) {
                         return DONE;
                     }
-                    Input keys = Input.walk(yaw);
-                    return seg.kind() == Planner.Kind.ASCEND && s.onGround ? keys.jumping() : keys;
+                    return Input.walk(yaw);
                 }
                 case SWIM -> {
                     // Off the bank by walking; in the water forward with the jump key held, which keeps the head up.
@@ -279,14 +308,26 @@ public final class Navigator {
                     }
                     return Input.walk(yaw).jumping();
                 }
-                case JUMP -> {
+                case JUMP, ASCEND -> {
+                    BlockPos goal = BlockPos.containing(seg.to());
                     if (!s.onGround) {
-                        leftGround = true;
-                    } else if (leftGround) {
-                        return onLevel(s, seg) ? DONE : MISSED;
+                        return leftGround ? Jump.steer(s, goal) : MISSED;
                     }
-                    Input keys = Input.sprint(yaw);
-                    return s.onGround && Planner.leavesGround(s, keys, terrain) ? keys.jumping() : keys;
+                    if (leftGround) {
+                        if (!terrain.standable(goal) || !Jump.landed(s, goal, terrain.floor(goal))) {
+                            return MISSED;
+                        }
+                        return Jump.stopped(s, goal) ? DONE : Jump.brake(s, goal);
+                    }
+                    Jump jump = Jump.find(terrain, s, goal);
+                    if (jump == null) {
+                        return MISSED;
+                    }
+                    if (jump.runTicks() > 0) {
+                        return Input.sprint(yaw);
+                    }
+                    leftGround = true;
+                    return Jump.launch(s, goal, jump.sprint());
                 }
             }
             return DONE;
@@ -297,7 +338,7 @@ public final class Navigator {
      * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the avatar
      * (its speeding up, slowing down and turning between segments included); the model has no water, so a swim or a
      * climb out counts its measured ticks. Each segment's foreseen ticks go into the array. -1 when the model does not
-     * get through (then the moves' own ticks stand).
+     * get through (the route is rejected).
      */
     static int forecast(World world, List<Segment> segments, double[] each) {
         if (segments.isEmpty()) {
@@ -398,6 +439,7 @@ public final class Navigator {
      * every way looked for a while, so the new way goes round it.
      */
     private Outcome replan(AvatarEntity avatar, String why, boolean moveFailed) {
+        avatar.drive(new Input(0, 0, avatar.getYRot(), false, false, true));
         dev.aiassist.AiAssist.LOGGER.info("[nav] {} after {} ticks; segments taken/foreseen so far: {}", why, total, went);
         if (index < segments.size()) {
             Segment failed = segments.get(index);
@@ -420,10 +462,12 @@ public final class Navigator {
         BlockPos here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
         if (replans < MOST_REPLANS && (avatar.onGround() && world.standable(here) || world.swimmable(here))) {
             replans++;
-            Route route = route(world, here, target, roads);
+            Route route = route(world, here, target, roads, allowGaps);
             if (route != null && route.pieces() != null) {
                 follow(here, route);
-                return segments.isEmpty() ? end(avatar, new Outcome(true, "arrived at " + target.toShortString())) : null;
+                if (foreseen >= 0) {
+                    return segments.isEmpty() ? end(avatar, new Outcome(true, "arrived at " + target.toShortString())) : null;
+                }
             }
         }
         return end(avatar, new Outcome(false, why + "; stopped at " + here.toShortString()));

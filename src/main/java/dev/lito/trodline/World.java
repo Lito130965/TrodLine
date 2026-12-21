@@ -61,8 +61,29 @@ public final class World implements Physics.Terrain {
     public boolean open(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
         BlockState state = level.getBlockState(pos);
-        return state.getCollisionShape(level, pos).isEmpty() && !state.getFluidState().is(FluidTags.LAVA)
-                && !state.isBurning(level, pos) && !(state.getBlock() instanceof net.minecraft.world.level.block.SweetBerryBushBlock);
+        return state.getCollisionShape(level, pos).isEmpty() && !dangerous(pos, state);
+    }
+
+    private boolean dangerous(BlockPos pos, BlockState state) {
+        return state.getFluidState().is(FluidTags.LAVA) || state.isBurning(level, pos)
+                || state.getBlock() instanceof net.minecraft.world.level.block.SweetBerryBushBlock;
+    }
+
+    /** Shape collisions alone cannot detect fire, liquids or a missing chunk along an arc. */
+    boolean safeInFlight(Physics.State body) {
+        var box = Physics.box(body.x, body.y, body.z).deflate(1.0E-6);
+        BlockPos min = BlockPos.containing(box.minX, box.minY, box.minZ);
+        BlockPos max = BlockPos.containing(box.maxX, box.maxY, box.maxZ);
+        for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
+            if (!loaded(pos)) {
+                return false;
+            }
+            BlockState state = level.getBlockState(pos);
+            if (dangerous(pos, state) || state.getFluidState().is(FluidTags.WATER)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

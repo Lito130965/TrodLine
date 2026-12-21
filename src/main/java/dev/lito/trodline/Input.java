@@ -21,6 +21,10 @@ public record Input(float forward, float strafe, float yaw, boolean jump, boolea
         return new Input(1, 0, yaw, false, true, false);
     }
 
+    public static Input creep(float yaw) {
+        return new Input(1, 0, yaw, false, false, true);
+    }
+
     public Input jumping() {
         return new Input(forward, strafe, yaw, true, sprint, sneak);
     }

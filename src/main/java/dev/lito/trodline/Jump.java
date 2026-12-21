@@ -1,0 +1,120 @@
+package dev.aiassist.nav;
+
+import net.minecraft.core.BlockPos;
+
+/** A short run and a jump, verified from the actual position and momentum before committing. */
+record Jump(int runTicks, boolean sprint, int ticks) {
+    private static final double MAX_RISE = 1.26;
+    private static final double LANDING_MARGIN = 0.08;
+    private static final int MAX_RUN = 7;
+    private static final int MAX_FLIGHT = 24;
+    private static final double STOP_SPEED = 0.04;
+    private static final double CENTER = 0.34;
+
+    static Jump find(World world, Physics.State start, BlockPos goal) {
+        if (!start.onGround || !world.loaded(goal) || !world.standable(goal)) {
+            return null;
+        }
+        double floor = world.floor(goal);
+        // Leave room for the height of the arc above the takeoff point.
+        if (start.y - floor > Planner.MOST_FALL - 1 || floor - start.y > MAX_RISE) {
+            return null;
+        }
+        Physics.State run = start.copy();
+        for (int delay = 0; delay <= MAX_RUN; delay++) {
+            boolean fast = distance(run, goal) > 2.5;
+            int ticks = flight(world, run, goal, floor, fast);
+            if (ticks > 0) {
+                return new Jump(delay, fast, delay + ticks);
+            }
+            ticks = flight(world, run, goal, floor, !fast);
+            if (ticks > 0) {
+                return new Jump(delay, !fast, delay + ticks);
+            }
+            Physics.step(run, Input.sprint(yaw(run, goal)), world);
+            if (!run.onGround || run.horizontalCollision || Math.abs(run.y - start.y) > 0.01 || !world.safeInFlight(run)) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static int flight(World world, Physics.State start, BlockPos goal, double floor, boolean sprint) {
+        Physics.State s = start.copy();
+        Physics.step(s, launch(s, goal, sprint), world);
+        if (s.onGround || s.vy <= 0 || !world.safeInFlight(s)) {
+            return 0;
+        }
+        double falling = 0;
+        for (int tick = 2; tick <= MAX_FLIGHT; tick++) {
+            double previousY = s.y;
+            Physics.step(s, steer(s, goal), world);
+            if (!world.safeInFlight(s)) {
+                return 0;
+            }
+            // The game accumulates downward travel on airborne ticks before ground contact.
+            if (!s.onGround) {
+                falling += Math.max(0, previousY - s.y);
+                if (falling > Planner.MOST_FALL) {
+                    return 0;
+                }
+            }
+            if (s.onGround) {
+                if (!landed(s, goal, floor)) {
+                    return 0;
+                }
+                for (int brake = 0; brake < MAX_FLIGHT; brake++) {
+                    if (stopped(s, goal)) {
+                        return tick + brake;
+                    }
+                    Physics.step(s, brake(s, goal), world);
+                    if (!landed(s, goal, floor) || !world.safeInFlight(s)) {
+                        return 0;
+                    }
+                }
+                return 0;
+            }
+            if (s.y < floor && s.vy < 0) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    static boolean landed(Physics.State s, BlockPos goal, double floor) {
+        double reach = 0.5 + Physics.HALF_WIDTH - LANDING_MARGIN;
+        return s.onGround && Math.abs(s.y - floor) < 0.01
+                && Math.abs(goal.getX() + 0.5 - s.x) < reach && Math.abs(goal.getZ() + 0.5 - s.z) < reach;
+    }
+
+    static boolean stopped(Physics.State s, BlockPos goal) {
+        return distance(s, goal) < CENTER && Math.hypot(s.vx, s.vz) < STOP_SPEED;
+    }
+
+    static Input brake(Physics.State s, BlockPos goal) {
+        if (distance(s, goal) < CENTER) {
+            return new Input(0, 0, yaw(s, goal), false, false, true);
+        }
+        return Input.creep(yaw(s, goal));
+    }
+
+    static float yaw(Physics.State s, BlockPos goal) {
+        return Planner.yaw(goal.getX() + 0.5 - s.x, goal.getZ() + 0.5 - s.z);
+    }
+
+    private static double distance(Physics.State s, BlockPos goal) {
+        return Math.hypot(goal.getX() + 0.5 - s.x, goal.getZ() + 0.5 - s.z);
+    }
+
+    static Input launch(Physics.State s, BlockPos goal, boolean sprint) {
+        float yaw = yaw(s, goal);
+        return (sprint ? Input.sprint(yaw) : Input.walk(yaw)).jumping();
+    }
+
+    static Input steer(Physics.State s, BlockPos goal) {
+        // Aim ahead of the body so it can shed speed before a narrow landing.
+        double dx = goal.getX() + 0.5 - s.x - 3 * s.vx;
+        double dz = goal.getZ() + 0.5 - s.z - 3 * s.vz;
+        return Input.sprint(Planner.yaw(dx, dz));
+    }
+}

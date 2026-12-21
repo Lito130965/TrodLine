@@ -164,15 +164,18 @@ public final class Physics {
             s.vx += ix * cos - iz * sin;
             s.vz += iz * cos + ix * sin;
         }
-        move(s, terrain);
+        move(s, terrain, in.sneak());
         s.vx *= drag;
         s.vz *= drag;
         s.vy = (s.vy - GRAVITY) * DRAG_Y;
     }
 
     /** The body goes as far as the blocks let it, up a step on the ground, and then the block slows it. */
-    private static void move(State s, Terrain terrain) {
+    private static void move(State s, Terrain terrain, boolean sneak) {
         Vec3 want = new Vec3(s.vx, s.vy, s.vz);
+        if (sneak && s.onGround && want.y <= 0) {
+            want = backOffEdge(box(s.x, s.y, s.z), want, terrain);
+        }
         Vec3 got = clear(s, want, terrain);
         boolean hitX = !Mth.equal(want.x, got.x);
         boolean hitZ = !Mth.equal(want.z, got.z);
@@ -194,6 +197,33 @@ public final class Physics {
         float f = terrain.speedFactor(s.x, s.y, s.z);
         s.vx *= f;
         s.vz *= f;
+    }
+
+    /** Mobs lack the player's edge protection. Apply the same supported displacement in both simulations. */
+    public static Vec3 backOffEdge(AABB body, Vec3 motion, Terrain terrain) {
+        double x = motion.x;
+        double z = motion.z;
+        while (x != 0 && unsupported(body, x, 0, terrain)) {
+            x = towardZero(x);
+        }
+        while (z != 0 && unsupported(body, 0, z, terrain)) {
+            z = towardZero(z);
+        }
+        while ((x != 0 || z != 0) && unsupported(body, x, z, terrain)) {
+            x = towardZero(x);
+            z = towardZero(z);
+        }
+        return new Vec3(x, motion.y, z);
+    }
+
+    private static boolean unsupported(AABB body, double x, double z, Terrain terrain) {
+        AABB feet = new AABB(body.minX, body.minY - STEP, body.minZ, body.maxX, body.minY, body.maxZ);
+        // Keep enough support for residual motion after releasing sneak.
+        return !terrain.colliders(feet.deflate(0.1, 0, 0.1).move(x, 0, z)).iterator().hasNext();
+    }
+
+    private static double towardZero(double value) {
+        return Math.copySign(Math.max(0, Math.abs(value) - 0.05), value);
     }
 
     /**
