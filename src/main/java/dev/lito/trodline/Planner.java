@@ -47,13 +47,16 @@ public final class Planner {
 
     private final World world;
     private final boolean allowGaps;
-    private final Map<Long, Double> waterEntries = new HashMap<>();
+    private final Roads.Graph roads;
+    private final Map<BlockPos, List<Step>> neighbors = new HashMap<>();
+    private int remaining = MOST_SEARCHED;
 
     public Planner(World world) {
-        this(world, true);
+        this(world, true, null);
     }
 
-    Planner(World world, boolean allowGaps) {
+    Planner(World world, boolean allowGaps, Roads roads) {
+        this.roads = roads == null ? null : roads.graph(world.level());
         this.world = world;
         this.allowGaps = allowGaps;
     }
@@ -98,44 +101,111 @@ public final class Planner {
         }
     }
 
+    /** Normal movement resumes on the following server tick when the current slice runs out. */
+    static final class Budget {
+        private int left;
+        private final long deadline;
+
+        Budget(int nodes, long nanos) {
+            left = nodes;
+            deadline = System.nanoTime() + nanos;
+        }
+
+        static Budget unlimited() {
+            return new Budget(Integer.MAX_VALUE, Long.MAX_VALUE);
+        }
+
+        boolean take() {
+            return left-- > 0 && System.nanoTime() - deadline < 0;
+        }
+    }
+
     public Plan plan(BlockPos from, BlockPos to) {
-        Map<BlockPos, Double> best = new HashMap<>();
-        Map<BlockPos, Step> came = new HashMap<>();
-        Map<BlockPos, BlockPos> parent = new HashMap<>();
-        PriorityQueue<Node> open = new PriorityQueue<>((a, b) -> Double.compare(a.estimate, b.estimate));
-        best.put(from, 0.0);
-        open.add(new Node(from, 0, h(from, to)));
-        BlockPos nearest = from;
-        double nearestH = h(from, to);
-        int searched = 0;
-        while (!open.isEmpty() && searched < MOST_SEARCHED) {
-            Node node = open.poll();
-            if (node.cost > best.getOrDefault(node.pos, Double.MAX_VALUE)) {
-                continue;
-            }
-            searched++;
-            if (node.pos.equals(to)) {
-                return new Plan(back(to, came, parent), true, searched);
-            }
-            double nh = h(node.pos, to);
-            if (nh < nearestH) {
-                nearestH = nh;
-                nearest = node.pos;
-            }
-            for (Step step : moves(node.pos)) {
-                if (Failed.has(world.level(), node.pos, step.to())) {
+        neighbors.clear();
+        remaining = MOST_SEARCHED;
+        return new Search(from, to, false).advance(Budget.unlimited());
+    }
+
+    /** A single request shares its expansion budget and collision checks across route candidates. */
+    final class Search {
+        private final BlockPos to;
+        private final boolean roadsOnly;
+        private final Map<BlockPos, Double> best = new HashMap<>();
+        private final Map<BlockPos, Step> came = new HashMap<>();
+        private final Map<BlockPos, BlockPos> parent = new HashMap<>();
+        private final PriorityQueue<Node> open = new PriorityQueue<>((a, b) -> Double.compare(a.estimate, b.estimate));
+        private BlockPos nearest;
+        private double nearestH;
+        private int searched;
+
+        Search(BlockPos from, BlockPos to, boolean roadsOnly) {
+            this.to = to;
+            this.roadsOnly = roadsOnly;
+            best.put(from, 0.0);
+            open.add(new Node(from, 0, h(from, to)));
+            nearest = from;
+            nearestH = h(from, to);
+        }
+
+        Plan advance(Budget budget) {
+            while (!open.isEmpty() && remaining > 0) {
+                if (!budget.take()) {
+                    return null;
+                }
+                Node node = open.poll();
+                if (node.cost > best.getOrDefault(node.pos, Double.MAX_VALUE)) {
                     continue;
                 }
-                double cost = node.cost + step.ticks();
-                if (cost < best.getOrDefault(step.to(), Double.MAX_VALUE)) {
-                    best.put(step.to(), cost);
-                    came.put(step.to(), step);
-                    parent.put(step.to(), node.pos);
-                    open.add(new Node(step.to(), cost, cost + h(step.to(), to)));
+                searched++;
+                remaining--;
+                if (node.pos.equals(to)) {
+                    return new Plan(back(to, came, parent), true, searched);
+                }
+                double nh = h(node.pos, to);
+                if (nh < nearestH) {
+                    nearestH = nh;
+                    nearest = node.pos;
+                }
+                if (roadsOnly && !roads.leaves(node.pos)) {
+                    continue;
+                }
+                for (Step step : neighbors.computeIfAbsent(node.pos, Planner.this::moves)) {
+                    if (Failed.has(world.level(), node.pos, step.to())) {
+                        continue;
+                    }
+                    Roads.Piece piece = known(node.pos, step);
+                    if (roadsOnly && (piece == null || piece.distrusted())) {
+                        continue;
+                    }
+                    double penalty = piece == null ? 0 : piece.penalty();
+                    double cost = node.cost + step.ticks() * (1 + penalty) + turn(parent.get(node.pos), node.pos, step.to());
+                    if (cost < best.getOrDefault(step.to(), Double.MAX_VALUE)) {
+                        best.put(step.to(), cost);
+                        came.put(step.to(), step);
+                        parent.put(step.to(), node.pos);
+                        open.add(new Node(step.to(), cost, cost + h(step.to(), to)));
+                    }
                 }
             }
+            return new Plan(back(nearest, came, parent), false, searched);
         }
-        return new Plan(back(nearest, came, parent), false, searched);
+    }
+
+    Roads.Piece known(BlockPos at, Step step) {
+        return roads == null ? null : roads.match(at, step);
+    }
+
+    /** Turning redirects momentum. Estimate two ticks for a right angle, then simulate the full route. */
+    private static double turn(BlockPos before, BlockPos at, BlockPos after) {
+        if (before == null) {
+            return 0;
+        }
+        int x = at.getX() - before.getX();
+        int z = at.getZ() - before.getZ();
+        int dx = after.getX() - at.getX();
+        int dz = after.getZ() - at.getZ();
+        double length = Math.hypot(x, z) * Math.hypot(dx, dz);
+        return length == 0 ? 0 : 2 * (1 - (x * dx + z * dz) / length);
     }
 
     private static double h(BlockPos a, BlockPos b) {
@@ -196,6 +266,7 @@ public final class Planner {
         }
         List<Step> moves = new ArrayList<>();
         double here = world.floor(at);
+        double slowdown = slowdown(at, here);
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BlockPos next = at.relative(d);
             if (!world.loaded(next)) {
@@ -205,7 +276,7 @@ public final class Planner {
             if (land != null) {
                 double rise = world.floor(land) - here;
                 if (rise <= Physics.STEP && rise >= -Physics.STEP) {
-                    moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK));
+                    moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK * slowdown));
                 } else if (rise > Physics.STEP) {
                     double ticks = jumpTicks(at, land);
                     if (ticks > 0) {
@@ -236,10 +307,18 @@ public final class Planner {
             }
             if (world.loaded(next) && world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP
                     && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
-                moves.add(new Step(next, Kind.DIAGONAL, DIAGONAL_BLOCK));
+                moves.add(new Step(next, Kind.DIAGONAL, DIAGONAL_BLOCK * slowdown));
             }
         }
         return moves;
+    }
+
+    /** The steady speed on a slowing block follows v = acceleration + drag * speedFactor * v.
+     * The full forecast also includes the inertia brought onto and off the block. */
+    private double slowdown(BlockPos at, double floor) {
+        double factor = world.speedFactor(at.getX() + 0.5, floor, at.getZ() + 0.5);
+        double drag = Physics.FRICTION * Physics.AIR_FRICTION;
+        return Math.max(1, (1 - drag * factor) / (1 - drag));
     }
 
     /**
@@ -301,11 +380,6 @@ public final class Planner {
      * height, a lip it cannot walk over).
      */
     double enter(BlockPos at, BlockPos water) {
-        long key = at.asLong() * 31 + water.asLong() * 7 + 2;
-        Double known = waterEntries.get(key);
-        if (known != null) {
-            return known;
-        }
         float yaw = yaw(water.getX() - at.getX(), water.getZ() - at.getZ());
         Physics.State s = Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5);
         double ticks = 0;
@@ -316,7 +390,6 @@ public final class Planner {
                 break;
             }
         }
-        waterEntries.put(key, ticks);
         return ticks;
     }
 

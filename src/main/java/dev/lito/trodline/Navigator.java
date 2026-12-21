@@ -2,7 +2,6 @@ package dev.aiassist.nav;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 import dev.aiassist.avatar.AvatarEntity;
 import net.minecraft.core.BlockPos;
@@ -41,6 +40,7 @@ public final class Navigator {
     private final Roads roads;
     private final boolean allowGaps;
     private final BlockPos origin;
+    private final boolean needsReturn;
     /** The moves of the way now followed, and for each the road piece it came from (null when worked out afresh). */
     private List<Planner.Step> steps;
     private List<Roads.Piece> pieceOf;
@@ -58,10 +58,12 @@ public final class Navigator {
     private double[] foreseenEach;
     private final List<String> went = new ArrayList<>();
     private int replans;
+    private Request pending;
     private int total;
     private double foreseen;
 
-    private Navigator(World world, BlockPos origin, BlockPos target, Roads roads, Route route, boolean allowGaps) {
+    private Navigator(World world, BlockPos origin, BlockPos target, Roads roads, Route route, boolean allowGaps, boolean needsReturn) {
+        this.needsReturn = needsReturn;
         this.world = world;
         this.origin = origin;
         this.target = target;
@@ -70,63 +72,132 @@ public final class Navigator {
         follow(origin, route);
     }
 
-    /** A way to follow: its moves, and the road piece each came from. */
-    private record Route(List<Planner.Step> steps, List<Roads.Piece> pieces, double cost) {
+    private record Route(List<Planner.Step> steps, List<Roads.Piece> pieces, List<Segment> segments,
+            double[] times, int ticks, double cost) {
     }
 
+    private Route route;
+
     private void follow(BlockPos from, Route route) {
+        this.route = route;
         routeStart = from;
         settling = 0;
         steps = route.steps();
         pieceOf = route.pieces();
-        segments = segments(from, steps);
+        segments = route.segments();
         index = 0;
         ticks = 0;
         fromRoad = (int) pieceOf.stream().filter(java.util.Objects::nonNull).count();
-        foreseenEach = new double[segments.size()];
-        int model = forecast(world, segments, foreseenEach);
-        foreseen = model < 0 ? -1 : total + model;
+        foreseenEach = route.times();
+        foreseen = total + route.ticks();
     }
 
-    /** The quicker of a way worked out afresh and one along a known road (joined and left by short ways of its own). */
-    private static Route route(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps) {
-        Planner planner = new Planner(world, allowGaps);
-        Planner.Plan direct = planner.plan(from, target);
-        Route best = direct.complete() ? fresh(direct.steps()) : null;
-        if (allowGaps && roads != null) {
-            Optional<Roads.Stretch> stretch = roads.toward(world, from, target, planner);
-            if (stretch.isPresent()) {
-                List<Roads.Piece> road = Roads.pieces(stretch.get());
-                Planner.Plan in = planner.plan(from, road.get(0).from);
-                Planner.Plan out = new Planner(world).plan(road.get(road.size() - 1).step.to(), target);
-                if (in.complete() && out.complete()) {
-                    List<Planner.Step> steps = new ArrayList<>(in.steps());
-                    List<Roads.Piece> pieces = new ArrayList<>(java.util.Collections.nCopies(in.steps().size(), null));
-                    for (Roads.Piece piece : road) {
-                        steps.add(piece.step);
-                        pieces.add(piece);
+    /** The same search can be finished immediately for a probe or resumed each tick for a walk. */
+    public static final class Request {
+        private static final int NODES_PER_TICK = 128;
+        private static final long NANOS_PER_TICK = 4_000_000;
+        private final World world;
+        private final BlockPos from;
+        private final BlockPos target;
+        private final BlockPos returnTo;
+        private final Roads roads;
+        private final boolean allowGaps;
+        private Planner planner;
+        private Planner.Search search;
+        private Route best;
+        private Route outbound;
+        private boolean roadsOnly;
+
+        public Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, boolean needsReturn) {
+            this(world, from, target, roads, allowGaps, needsReturn ? from : null);
+        }
+
+        private Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, BlockPos returnTo) {
+            this.world = world;
+            this.from = from;
+            this.target = target;
+            this.returnTo = returnTo;
+            this.roads = roads;
+            this.allowGaps = allowGaps;
+            begin(from, target);
+        }
+
+        private void begin(BlockPos start, BlockPos end) {
+            planner = new Planner(world, allowGaps, roads);
+            search = planner.new Search(start, end, false);
+            roadsOnly = false;
+            best = null;
+        }
+
+        /** Null while planning. The caller holds position until a route or a refusal is ready. */
+        public Start tick() {
+            return advance(new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK));
+        }
+
+        private Start advance(Planner.Budget budget) {
+            if (!world.standable(target)) {
+                return new Start(null, new Outcome(false, target.toShortString() + " is not a place to stand (it needs ground under it and room for a body)"));
+            }
+            while (true) {
+                Planner.Plan plan = search.advance(budget);
+                if (plan == null) {
+                    return null;
+                }
+                BlockPos start = outbound == null ? from : target;
+                BlockPos end = outbound == null ? target : returnTo;
+                if (plan.complete()) {
+                    Route candidate = simulate(world, start, plan.steps(), planner);
+                    if (candidate != null && (best == null || candidate.cost() <= best.cost())) {
+                        best = candidate;
                     }
-                    steps.addAll(out.steps());
-                    pieces.addAll(java.util.Collections.nCopies(out.steps().size(), null));
-                    double cost = fresh(in.steps()).cost() + Roads.cost(stretch.get()) + fresh(out.steps()).cost();
-                    if (best == null || cost < best.cost()) {
-                        best = new Route(steps, pieces, cost);
+                    // Compare a continuous chain of known roads with the unrestricted route.
+                    if (!roadsOnly && roads != null && roads.graph(world.level()).leaves(start)
+                            && (best == null || best.pieces().contains(null))) {
+                        roadsOnly = true;
+                        search = planner.new Search(start, end, true);
+                        continue;
                     }
                 }
+                if (best == null) {
+                    String nearest = plan.steps().isEmpty() ? "" : "; the nearest it can get is " + plan.steps().getLast().to().toShortString();
+                    String reason = plan.complete() || roadsOnly ? "could not safely simulate the way to " + end.toShortString()
+                            : "no way found to " + end.toShortString() + nearest;
+                    if (outbound != null) {
+                        reason = "no safe return from " + target.toShortString() + ": " + reason;
+                    }
+                    return new Start(null, new Outcome(false, reason));
+                }
+                if (outbound == null && returnTo != null && !target.equals(returnTo)) {
+                    outbound = best;
+                    begin(target, returnTo);
+                    continue;
+                }
+                return new Start(new Navigator(world, from, target, roads, outbound == null ? best : outbound, allowGaps, returnTo != null), null);
             }
         }
-        if (best == null && !direct.steps().isEmpty()) {
-            return new Route(direct.steps(), null, -1);
+    }
+
+    private static Route simulate(World world, BlockPos from, List<Planner.Step> steps, Planner planner) {
+        List<Segment> segments = segments(from, steps);
+        double[] times = new double[segments.size()];
+        int ticks = forecast(world, segments, times);
+        if (ticks < 0) {
+            return null;
         }
-        return best;
+        List<Roads.Piece> pieces = new ArrayList<>(steps.size());
+        double cost = ticks;
+        BlockPos at = from;
+        for (Planner.Step step : steps) {
+            Roads.Piece piece = planner.known(at, step);
+            if (piece != null) {
+                cost += step.ticks() * piece.penalty();
+            }
+            pieces.add(piece);
+            at = step.to();
+        }
+        return new Route(steps, pieces, segments, times, ticks, cost);
     }
 
-    private static Route fresh(List<Planner.Step> steps) {
-        return new Route(steps, new ArrayList<>(java.util.Collections.nCopies(steps.size(), null)),
-                steps.stream().mapToDouble(Planner.Step::ticks).sum());
-    }
-
-    /** A navigator under way, or why there is none. */
     public record Start(Navigator navigator, Outcome refused) {
     }
 
@@ -137,20 +208,16 @@ public final class Navigator {
 
     /** Incidental pickups must stay on connected ground, even when a remembered road crosses a gap. */
     public static Start start(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps) {
-        if (!world.standable(target)) {
-            return new Start(null, new Outcome(false, target.toShortString() + " is not a place to stand (it needs ground under it and room for a body)"));
-        }
-        Route route = route(world, from, target, roads, allowGaps);
-        if (route == null || route.pieces() == null) {
-            return new Start(null, new Outcome(false, "no way found to " + target.toShortString() + " by walking, climbing a block, dropping up to "
-                    + Planner.MOST_FALL + " or jumping gaps up to " + Planner.MOST_GAP + (route == null || route.steps().isEmpty() ? ""
-                    : "; the nearest it can get is " + route.steps().get(route.steps().size() - 1).to().toShortString())));
-        }
-        Navigator navigator = new Navigator(world, from, target, roads, route, allowGaps);
-        if (navigator.foreseen < 0) {
-            return new Start(null, new Outcome(false, "could not safely simulate the way to " + target.toShortString()));
-        }
-        return new Start(navigator, null);
+        return start(world, from, target, roads, allowGaps, false);
+    }
+
+    /** A work trip needs an independently executable route back, including any required detour. */
+    public static Start workTrip(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps) {
+        return start(world, from, target, roads, allowGaps, true);
+    }
+
+    private static Start start(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, boolean needsReturn) {
+        return new Request(world, from, target, roads, allowGaps, needsReturn).advance(Planner.Budget.unlimited());
     }
 
     public static Start start(World world, BlockPos from, BlockPos target) {
@@ -196,6 +263,9 @@ public final class Navigator {
         total++;
         if (avatar.getY() < world.level().getMinBuildHeight() + 1) {
             return end(avatar, new Outcome(false, "fell out of the world"));
+        }
+        if (pending != null) {
+            return resume(avatar);
         }
         if (index >= segments.size()) {
             return arrived(avatar);
@@ -462,15 +532,24 @@ public final class Navigator {
         BlockPos here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
         if (replans < MOST_REPLANS && (avatar.onGround() && world.standable(here) || world.swimmable(here))) {
             replans++;
-            Route route = route(world, here, target, roads, allowGaps);
-            if (route != null && route.pieces() != null) {
-                follow(here, route);
-                if (foreseen >= 0) {
-                    return segments.isEmpty() ? end(avatar, new Outcome(true, "arrived at " + target.toShortString())) : null;
-                }
-            }
+            pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
+            return resume(avatar);
         }
         return end(avatar, new Outcome(false, why + "; stopped at " + here.toShortString()));
+    }
+
+    private Outcome resume(AvatarEntity avatar) {
+        Start replacement = pending.tick();
+        if (replacement == null) {
+            return null;
+        }
+        pending = null;
+        if (replacement.refused() != null) {
+            return end(avatar, replacement.refused());
+        }
+        Navigator next = replacement.navigator();
+        follow(next.origin, next.route);
+        return segments.isEmpty() ? arrived(avatar) : null;
     }
 
     /** The cell a move of the way starts from. */

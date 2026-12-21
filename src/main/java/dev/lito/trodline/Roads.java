@@ -1,8 +1,9 @@
 package dev.aiassist.nav;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -18,11 +19,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.saveddata.SavedData;
 
 /**
- * The roads the avatar has gone and how far each piece can be trusted, kept with the world. A road is the moves of a
- * way that worked; each move keeps what the blocks it passes through were and how often it went as foreseen. A new
- * way may join a road partway (from the nearest of its cells, not only its start) and leave it near the goal, when
- * that is quicker than a way of its own; a piece whose blocks changed is tried in the model again before it is
- * trusted, and a piece that fails more than it works is no longer taken.
+ * Directed moves the avatar has completed, kept as roads in the world and indexed by junction in memory.
+ * The planner checks current terrain before using a move and accounts for previous failures in its cost.
  */
 public final class Roads extends SavedData {
     private static final String KEY = "aiassist_roads";
@@ -31,9 +29,6 @@ public final class Roads extends SavedData {
     private static final int SHORTEST = 4;
     /** A piece that failed this often, and more often than it worked, is not taken. */
     private static final int DISTRUSTED = 3;
-    /** How far from a road a way may start to join it. */
-    private static final double JOIN = 12;
-
     /** One kept move and what is known of it. */
     public static final class Piece {
         public final BlockPos from;
@@ -54,9 +49,8 @@ public final class Roads extends SavedData {
             return failed >= DISTRUSTED && failed > worked;
         }
 
-        /** Ticks as foreseen, made dearer by failures so other ways are preferred. */
-        double cost() {
-            return step.ticks() * (1 + 2.0 * failed / (worked + failed + 1));
+        double penalty() {
+            return 2.0 * failed / (worked + failed + 1);
         }
     }
 
@@ -70,8 +64,40 @@ public final class Roads extends SavedData {
         }
     }
 
-    /** A way along part of a road: which road, from which piece to which. */
-    public record Stretch(Road road, int first, int last) {
+    /** Directed junctions. Only match moves freshly generated from the current world. */
+    static final class Graph {
+        private final Map<BlockPos, List<Piece>> outgoing = new HashMap<>();
+
+        Piece match(BlockPos from, Planner.Step step) {
+            Piece best = null;
+            for (Piece piece : outgoing.getOrDefault(from, List.of())) {
+                if (piece.step.kind() == step.kind() && piece.step.to().equals(step.to())
+                        && (best == null || piece.penalty() < best.penalty())) {
+                    best = piece;
+                }
+            }
+            return best;
+        }
+
+        boolean leaves(BlockPos from) {
+            return outgoing.containsKey(from);
+        }
+    }
+
+    private final Map<String, Graph> graphs = new HashMap<>();
+
+    Graph graph(Level level) {
+        return graphs.computeIfAbsent(level.dimension().location().toString(), dimension -> {
+            Graph graph = new Graph();
+            for (Road road : roads) {
+                if (road.dimension.equals(dimension)) {
+                    for (Piece piece : road.pieces) {
+                        graph.outgoing.computeIfAbsent(piece.from, key -> new ArrayList<>()).add(piece);
+                    }
+                }
+            }
+            return graph;
+        });
     }
 
     private final List<Road> roads = new ArrayList<>();
@@ -108,14 +134,17 @@ public final class Roads extends SavedData {
         }
         String dimension = level.dimension().location().toString();
         BlockPos end = steps.get(steps.size() - 1).to();
+        Graph previous = graph(level);
         roads.removeIf(r -> r.dimension.equals(dimension) && r.pieces.get(0).from.closerThan(from, 2)
                 && r.pieces.get(r.pieces.size() - 1).step.to().closerThan(end, 2));
         List<Piece> pieces = new ArrayList<>();
         BlockPos at = from;
         for (Planner.Step step : steps) {
-            pieces.add(new Piece(at, step, signature(level, at, step.to()), 1, 0));
+            Piece known = previous.match(at, step);
+            pieces.add(known == null ? new Piece(at, step, signature(level, at, step.to()), 1, 0) : known);
             at = step.to();
         }
+        graphs.clear();
         roads.add(new Road(dimension, pieces));
         while (roads.size() > MOST) {
             roads.remove(0);
@@ -123,65 +152,6 @@ public final class Roads extends SavedData {
         setDirty();
     }
 
-    /**
-     * The best stretch of a road toward the goal: joined at its piece nearest to the start, left at the one nearest
-     * to the goal, cut short where a piece is not trusted or its blocks changed so that the move no longer stands.
-     */
-    public Optional<Stretch> toward(World world, BlockPos start, BlockPos goal, Planner planner) {
-        String dimension = world.level().dimension().location().toString();
-        Stretch best = null;
-        double bestGain = 0;
-        for (Road road : roads) {
-            if (!road.dimension.equals(dimension)) {
-                continue;
-            }
-            int first = -1;
-            double near = JOIN;
-            for (int i = 0; i < road.pieces.size(); i++) {
-                double d = Math.sqrt(road.pieces.get(i).from.distSqr(start));
-                if (d < near) {
-                    near = d;
-                    first = i;
-                }
-            }
-            if (first < 0) {
-                continue;
-            }
-            int last = -1;
-            double closest = Double.MAX_VALUE;
-            for (int i = first; i < road.pieces.size(); i++) {
-                Piece piece = road.pieces.get(i);
-                if (piece.distrusted() || !stands(world, piece, planner)) {
-                    break;
-                }
-                double d = Math.sqrt(piece.step.to().distSqr(goal));
-                if (d < closest) {
-                    closest = d;
-                    last = i;
-                }
-            }
-            if (last < 0) {
-                continue;
-            }
-            // Worth it when the road takes the way much nearer the goal than the start is.
-            double gain = Math.sqrt(start.distSqr(goal)) - closest - near;
-            if (gain > bestGain) {
-                bestGain = gain;
-                best = new Stretch(road, first, last);
-            }
-        }
-        return Optional.ofNullable(best);
-    }
-
-    /** Whether a piece's move still stands: its blocks are as kept, or the model finds the move good on the blocks now. */
-    private static boolean stands(World world, Piece piece, Planner planner) {
-        if (signature(world.level(), piece.from, piece.step.to()) == piece.signature) {
-            return true;
-        }
-        return planner.moves(piece.from).stream().anyMatch(m -> m.to().equals(piece.step.to()) && m.kind() == piece.step.kind());
-    }
-
-    /** How a piece went when run: its trust grows or falls, and its blocks are kept as they are now when it worked. */
     public void ran(Level level, Piece piece, boolean ok) {
         if (ok) {
             piece.worked++;
@@ -190,18 +160,6 @@ public final class Roads extends SavedData {
             piece.failed++;
         }
         setDirty();
-    }
-
-    public static double cost(Stretch s) {
-        double c = 0;
-        for (int i = s.first; i <= s.last; i++) {
-            c += s.road.pieces.get(i).cost();
-        }
-        return c;
-    }
-
-    public static List<Piece> pieces(Stretch s) {
-        return s.road.pieces.subList(s.first, s.last + 1);
     }
 
     private static Roads load(CompoundTag tag, HolderLookup.Provider registries) {
