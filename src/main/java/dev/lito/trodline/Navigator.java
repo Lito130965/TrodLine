@@ -129,9 +129,23 @@ public final class Navigator {
             best = null;
         }
 
+        public static final boolean PROFILE = Boolean.getBoolean("aiassist.profileNav");
+
         /** Null while planning. The caller holds position until a route or a refusal is ready. */
         public Start tick() {
-            return advance(new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK));
+            if (!PROFILE) {
+                return advance(new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK));
+            }
+            var cpu = java.lang.management.ManagementFactory.getThreadMXBean();
+            long before = cpu.getCurrentThreadCpuTime();
+            long started = System.nanoTime();
+            Planner.Budget budget = new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK);
+            Start result = advance(budget);
+            long elapsed = System.nanoTime() - started;
+            dev.aiassist.AiAssist.LOGGER.info("[slice] tick={} wall={} cpu={} node={} done={} return={}",
+                    world.level().getGameTime(), elapsed, cpu.getCurrentThreadCpuTime() - before,
+                    budget.longestNode, result != null, outbound != null);
+            return result;
         }
 
         private Start advance(Planner.Budget budget) {

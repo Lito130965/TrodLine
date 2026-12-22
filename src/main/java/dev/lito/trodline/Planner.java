@@ -104,6 +104,7 @@ public final class Planner {
     /** Normal movement resumes on the following server tick when the current slice runs out. */
     static final class Budget {
         private int left;
+        long longestNode;
         private final long deadline;
 
         Budget(int nodes, long nanos) {
@@ -169,6 +170,7 @@ public final class Planner {
                 if (roadsOnly && !roads.leaves(node.pos)) {
                     continue;
                 }
+                long started = Navigator.Request.PROFILE ? System.nanoTime() : 0;
                 for (Step step : neighbors.computeIfAbsent(node.pos, Planner.this::moves)) {
                     if (Failed.has(world.level(), node.pos, step.to())) {
                         continue;
@@ -185,6 +187,9 @@ public final class Planner {
                         parent.put(step.to(), node.pos);
                         open.add(new Node(step.to(), cost, cost + h(step.to(), to)));
                     }
+                }
+                if (Navigator.Request.PROFILE) {
+                    budget.longestNode = Math.max(budget.longestNode, System.nanoTime() - started);
                 }
             }
             return new Plan(back(nearest, came, parent), false, searched);
