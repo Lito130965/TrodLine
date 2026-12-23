@@ -149,7 +149,7 @@ public final class Navigator {
         }
 
         private Start advance(Planner.Budget budget) {
-            if (!world.standable(target)) {
+            if (!world.standable(target) && !(allowGaps && world.fenceTop(target))) {
                 return new Start(null, new Outcome(false, target.toShortString() + " is not a place to stand (it needs ground under it and room for a body)"));
             }
             while (true) {
@@ -284,6 +284,10 @@ public final class Navigator {
         if (index >= segments.size()) {
             return arrived(avatar);
         }
+        return advance(avatar);
+    }
+
+    private Outcome advance(AvatarEntity avatar) {
         Segment seg = segments.get(index);
         if (ticks == 0) {
             drive = new Drive();
@@ -309,7 +313,13 @@ public final class Navigator {
             return replan(avatar, seg.kind().name().toLowerCase() + " to " + fmt(seg.to()) + " took over " + (ticks - 1) + " ticks (foreseen "
                     + Math.round(expected) + ")", true);
         }
-        Input keys = drive.keys(seg, index == segments.size() - 1, state(avatar), avatar.isInWater(), world);
+        Input keys = drive.keys(seg, following(segments, index), state(avatar), avatar.isInWater(), world);
+        if (keys == Drive.CONTINUE) {
+            // The landing tick belongs to the next takeoff. Do not repeat the last air input.
+            ticks--;
+            next(avatar);
+            return advance(avatar);
+        }
         if (keys == Drive.DONE) {
             return next(avatar);
         }
@@ -342,6 +352,10 @@ public final class Navigator {
         return true;
     }
 
+    private static Segment following(List<Segment> segments, int index) {
+        return index + 1 < segments.size() ? segments.get(index + 1) : null;
+    }
+
     private static double limit(double foreseen) {
         return foreseen * SLOW + GRACE;
     }
@@ -351,6 +365,7 @@ public final class Navigator {
      * time foreseen by the same hands.
      */
     static final class Drive {
+        static final Input CONTINUE = Input.still(0);
         /** The segment is done: on to the next. */
         static final Input DONE = Input.still(0);
         /** A jump came down off its cell. */
@@ -358,12 +373,12 @@ public final class Navigator {
         private boolean leftGround;
         private Parkour maneuver;
 
-        Input keys(Segment seg, boolean last, Physics.State s, boolean wet, World terrain) {
+        Input keys(Segment seg, Segment following, Physics.State s, boolean wet, World terrain) {
             float yaw = Planner.yaw(seg.to().x - s.x, seg.to().z - s.z);
             double left = Math.hypot(seg.to().x - s.x, seg.to().z - s.z);
             switch (seg.kind()) {
                 case WALK, DIAGONAL -> {
-                    if (last) {
+                    if (following == null) {
                         if (left < PASS && Math.hypot(s.vx, s.vz) < 0.05) {
                             return DONE;
                         }
@@ -405,8 +420,17 @@ public final class Navigator {
                         return leftGround ? Jump.steer(s, goal) : MISSED;
                     }
                     if (leftGround) {
-                        if (!terrain.standable(goal) || !Jump.landed(s, goal, terrain.floor(goal))) {
+                        if (!terrain.canLand(goal) || !Jump.landed(s, goal, terrain.floor(goal))) {
                             return MISSED;
+                        }
+                        // Carry momentum only if the next arc and its emergency stop are safe
+                        // from the actual contact point. A turn can still require braking first.
+                        if (following != null && (following.kind() == Planner.Kind.JUMP || following.kind() == Planner.Kind.ASCEND)
+                                && left <= START_SLACK) {
+                            Jump onward = Jump.find(terrain, s, BlockPos.containing(following.to()));
+                            if (onward != null && !onward.first().sneak()) {
+                                return CONTINUE;
+                            }
                         }
                         return Jump.stopped(s, goal) ? DONE : Jump.brake(s, goal);
                     }
@@ -460,9 +484,15 @@ public final class Navigator {
             if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
                 return -1;
             }
-            Input keys = drive.keys(seg, index == segments.size() - 1, s, false, world);
+            Input keys = drive.keys(seg, following(segments, index), s, false, world);
             if (keys == Drive.MISSED) {
                 return -1;
+            }
+            if (keys == Drive.CONTINUE) {
+                each[index++] = ticks - 1;
+                ticks = 0;
+                total--;
+                continue;
             }
             if (keys == Drive.DONE) {
                 each[index] = ticks;
@@ -483,7 +513,7 @@ public final class Navigator {
 
     private static Physics.State standing(World world, Vec3 at) {
         BlockPos cell = BlockPos.containing(at.x, at.y + 0.01, at.z);
-        return Physics.State.standing(at.x, world.standable(cell) ? world.floor(cell) : at.y, at.z);
+        return Physics.State.standing(at.x, world.canLand(cell) ? world.floor(cell) : at.y, at.z);
     }
 
     private Outcome next(AvatarEntity avatar) {
@@ -548,7 +578,7 @@ public final class Navigator {
             }
         }
         BlockPos here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
-        if (replans < MOST_REPLANS && (avatar.onGround() && world.standable(here) || world.swimmable(here))) {
+        if (replans < MOST_REPLANS && (avatar.onGround() && world.canLand(here) || world.swimmable(here))) {
             replans++;
             pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
             return resume(avatar);

@@ -15,6 +15,7 @@ final class Parkour {
     private static final int MAX_FENCE = 6;
     private static final int MAX_CLIMB = 16;
     private static final int LADDER_REACH = 3;
+    private static final double EDGE_BRAKING_DISTANCE = 0.55;
     private static final int MAX_CREEP_TICKS = 120;
     private static final int MAX_SETTLE_TICKS = 24;
     private static final int MAX_HOP_TICKS = 16;
@@ -256,7 +257,20 @@ final class Parkour {
             }
             return hop(end, true, forward) && settle(end);
         }
-        return creep(end.relative(side, SIDE)) && creep(end) && settle(end);
+        return alongEdge(end.relative(side, SIDE)) && creep(end) && settle(end);
+    }
+
+    private boolean alongEdge(Vec3 target) {
+        // Once aligned, walk parallel to the fence. Keep Shift for the approach and turns.
+        for (int i = 0; i < MAX_CREEP_TICKS; i++) {
+            if (position(body).distanceTo(target) <= EDGE_BRAKING_DISTANCE) {
+                return creep(target);
+            }
+            if (!press(Input.walk(toward(target, 2))) || !body.onGround || body.horizontalCollision) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private boolean creep(Vec3 target) {

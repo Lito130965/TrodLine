@@ -140,6 +140,20 @@ public final class World implements Physics.Terrain {
                 && !level.getFluidState(feet).is(FluidTags.WATER);
     }
 
+    /** A fence is a narrow jump target, never a full walking surface. */
+    boolean fenceTop(BlockPos feet) {
+        if (!level.getBlockState(feet.below()).is(net.minecraft.tags.BlockTags.FENCES)) {
+            return false;
+        }
+        int x = feet.getX(), y = feet.getY(), z = feet.getZ();
+        return top(x, y - 1, z) == 1.5 && open(x, y, z) && open(x, y + 1, z)
+                && open(x, y + 2, z) && !water(feet);
+    }
+
+    boolean canLand(BlockPos feet) {
+        return standable(feet) || fenceTop(feet);
+    }
+
     private boolean openOrThin(int x, int y, int z) {
         return open(x, y, z) || thin(x, y, z);
     }
@@ -147,7 +161,7 @@ public final class World implements Physics.Terrain {
     /** The height a body standing in this cell stands at: the top of what it stands on. */
     public double floor(BlockPos feet) {
         double below = top(feet.getX(), feet.getY() - 1, feet.getZ());
-        if (below >= 0.5 && below <= 1.0 && open(feet.getX(), feet.getY(), feet.getZ())) {
+        if (below >= 0.5 && (below <= 1.0 || fenceTop(feet)) && open(feet.getX(), feet.getY(), feet.getZ())) {
             return feet.getY() - 1 + below;
         }
         return feet.getY() + top(feet.getX(), feet.getY(), feet.getZ());
@@ -168,7 +182,7 @@ public final class World implements Physics.Terrain {
     /** The cell the body is in: the water cell it swims in, or the cell it stands in. */
     public static BlockPos bodyCell(World world, double x, double y, double z) {
         BlockPos feet = BlockPos.containing(x, y, z);
-        if (world.swimmable(feet)) {
+        if (world.swimmable(feet) || world.fenceTop(feet)) {
             return feet;
         }
         BlockPos cell = cellOf(x, y, z);

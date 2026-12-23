@@ -4,6 +4,7 @@ import net.minecraft.core.BlockPos;
 
 /** A short run and a jump, verified from the actual position and momentum before committing. */
 record Jump(Input first, int ticks) {
+    private static final double POST_HALF_WIDTH = 0.125;
     private static final double MAX_RISE = 1.26;
     private static final double LANDING_MARGIN = 0.08;
     private static final int MAX_BACKUP = 5;
@@ -14,7 +15,7 @@ record Jump(Input first, int ticks) {
     private static final double CENTER = 0.34;
 
     static Jump find(World world, Physics.State start, BlockPos goal) {
-        if (!start.onGround || !world.loaded(goal) || !world.standable(goal)) {
+        if (!start.onGround || !world.loaded(goal) || !world.canLand(goal)) {
             return null;
         }
         double floor = world.floor(goal);
@@ -108,7 +109,9 @@ record Jump(Input first, int ticks) {
     }
 
     static boolean landed(Physics.State s, BlockPos goal, double floor) {
-        double reach = 0.5 + Physics.HALF_WIDTH - LANDING_MARGIN;
+        // A fence post has a quarter-block core. Ignore connecting arms for safety.
+        double halfSupport = floor == goal.getY() + 0.5 ? POST_HALF_WIDTH : 0.5;
+        double reach = halfSupport + Physics.HALF_WIDTH - LANDING_MARGIN;
         return s.onGround && Math.abs(s.y - floor) < 0.01
                 && Math.abs(goal.getX() + 0.5 - s.x) < reach && Math.abs(goal.getZ() + 0.5 - s.z) < reach;
     }
@@ -141,6 +144,10 @@ record Jump(Input first, int ticks) {
         // Aim ahead of the body so it can shed speed before a narrow landing.
         double dx = goal.getX() + 0.5 - s.x - 3 * s.vx;
         double dz = goal.getZ() + 0.5 - s.z - 3 * s.vz;
+        // Countersteer with the back key instead of turning the body around in mid-air.
+        if (dx * s.vx + dz * s.vz < 0) {
+            return new Input(-1, 0, Planner.yaw(-dx, -dz), false, false, false);
+        }
         return Input.sprint(Planner.yaw(dx, dz));
     }
 }

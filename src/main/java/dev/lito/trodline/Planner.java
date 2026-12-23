@@ -452,7 +452,7 @@ public final class Planner {
     }
 
     private void tryJump(BlockPos at, BlockPos column, List<Step> moves) {
-        BlockPos land = landing(at, column);
+        BlockPos land = world.fenceTop(column) ? column : landing(at, column);
         if (land != null && (at.distSqr(column) <= LEVEL_REACH * LEVEL_REACH || world.floor(land) < world.floor(at))) {
             double ticks = jumpTicks(at, land);
             if (ticks > 0) {
