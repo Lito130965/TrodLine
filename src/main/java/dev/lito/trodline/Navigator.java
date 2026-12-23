@@ -407,11 +407,8 @@ public final class Navigator {
                     if (jump == null) {
                         return MISSED;
                     }
-                    if (jump.runTicks() > 0) {
-                        return Input.sprint(yaw);
-                    }
-                    leftGround = true;
-                    return Jump.launch(s, goal, jump.sprint());
+                    leftGround = jump.first().jump();
+                    return jump.first();
                 }
             }
             return DONE;

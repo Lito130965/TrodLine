@@ -40,6 +40,10 @@ public final class Planner {
     public static final int MOST_FALL = 3;
     /** Widest gap it jumps. */
     public static final int MOST_GAP = 4;
+    private static final int LEVEL_REACH = MOST_GAP + 1;
+    /** Dropping to a lower ledge gives enough air time for a sideways offset at full reach. */
+    private static final int DROP_OFFSET = 2;
+    private static final int DROP_REACH_SQUARED = LEVEL_REACH * LEVEL_REACH + DROP_OFFSET * DROP_OFFSET;
     /** Searching stops after this many cells, keeping the way to the nearest one reached. */
     private static final int MOST_SEARCHED = 30_000;
     /** The heuristic's ticks per block: a little under a running jump's, so it never overestimates. */
@@ -423,11 +427,10 @@ public final class Planner {
     /** Each open edge owns the offsets closer to its normal than to either perpendicular.
      * Equal offsets already belong to the diagonal rays. Check each arc independently. */
     private void staggeredJumps(BlockPos at, Direction forward, List<Step> moves) {
-        int reach = MOST_GAP + 1;
         Direction side = forward.getClockWise();
-        for (int ahead = 2; ahead < reach; ahead++) {
+        for (int ahead = 2; ahead <= LEVEL_REACH; ahead++) {
             BlockPos center = at.relative(forward, ahead);
-            for (int offset = 1; offset < ahead && ahead * ahead + offset * offset <= reach * reach; offset++) {
+            for (int offset = 1; offset < ahead && ahead * ahead + offset * offset <= DROP_REACH_SQUARED; offset++) {
                 BlockPos left = center.relative(side, -offset);
                 BlockPos right = center.relative(side, offset);
                 if (world.loaded(left)) {
@@ -442,7 +445,7 @@ public final class Planner {
 
     private void tryJump(BlockPos at, BlockPos column, List<Step> moves) {
         BlockPos land = landing(at, column);
-        if (land != null) {
+        if (land != null && (at.distSqr(column) <= LEVEL_REACH * LEVEL_REACH || world.floor(land) < world.floor(at))) {
             double ticks = jumpTicks(at, land);
             if (ticks > 0) {
                 moves.add(new Step(land, Kind.JUMP, ticks));
@@ -452,7 +455,7 @@ public final class Planner {
 
     /** Consider each landing, including jumps over a walkable depression. Physics decides reach. */
     private void jumpsOver(BlockPos at, int dx, int dz, List<Step> moves) {
-        for (int distance = 2; distance * Math.hypot(dx, dz) <= MOST_GAP + 1; distance++) {
+        for (int distance = 2; distance * Math.hypot(dx, dz) <= LEVEL_REACH; distance++) {
             BlockPos column = at.offset(dx * distance, 0, dz * distance);
             if (!world.loaded(column)) {
                 break;

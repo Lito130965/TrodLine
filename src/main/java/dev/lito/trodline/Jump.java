@@ -3,9 +3,11 @@ package dev.aiassist.nav;
 import net.minecraft.core.BlockPos;
 
 /** A short run and a jump, verified from the actual position and momentum before committing. */
-record Jump(int runTicks, boolean sprint, int ticks) {
+record Jump(Input first, int ticks) {
     private static final double MAX_RISE = 1.26;
     private static final double LANDING_MARGIN = 0.08;
+    private static final int MAX_BACKUP = 5;
+    private static final double LONG_JUMP = 3.7;
     private static final int MAX_RUN = 7;
     private static final int MAX_FLIGHT = 24;
     private static final double STOP_SPEED = 0.04;
@@ -20,16 +22,40 @@ record Jump(int runTicks, boolean sprint, int ticks) {
         if (start.y - floor > Planner.MOST_FALL - 1 || floor - start.y > MAX_RISE) {
             return null;
         }
+        Jump direct = approach(world, start, goal, floor);
+        if (direct != null || distance(start, goal) < LONG_JUMP) {
+            return direct;
+        }
+        // A full tick of sprint can carry the feet past the lip. Start a little farther back
+        // so the last stride ends on the block. Recheck the whole approach on every tick.
+        Physics.State back = start.copy();
+        Input reverse = new Input(-1, 0, yaw(start, goal), false, false, true);
+        for (int ticks = 1; ticks <= MAX_BACKUP; ticks++) {
+            Physics.step(back, reverse, world);
+            if (!back.onGround || back.horizontalCollision || Math.abs(back.y - start.y) > 0.01
+                    || !world.safeInFlight(back)) {
+                break;
+            }
+            Jump jump = approach(world, back, goal, floor);
+            if (jump != null) {
+                return new Jump(reverse, ticks + jump.ticks());
+            }
+        }
+        return null;
+    }
+
+    private static Jump approach(World world, Physics.State start, BlockPos goal, double floor) {
         Physics.State run = start.copy();
         for (int delay = 0; delay <= MAX_RUN; delay++) {
             boolean fast = distance(run, goal) > 2.5;
             int ticks = flight(world, run, goal, floor, fast);
-            if (ticks > 0) {
-                return new Jump(delay, fast, delay + ticks);
+            if (ticks == 0) {
+                fast = !fast;
+                ticks = flight(world, run, goal, floor, fast);
             }
-            ticks = flight(world, run, goal, floor, !fast);
             if (ticks > 0) {
-                return new Jump(delay, !fast, delay + ticks);
+                Input first = delay == 0 ? launch(start, goal, fast) : Input.sprint(yaw(start, goal));
+                return new Jump(first, delay + ticks);
             }
             Physics.step(run, Input.sprint(yaw(run, goal)), world);
             if (!run.onGround || run.horizontalCollision || Math.abs(run.y - start.y) > 0.01 || !world.safeInFlight(run)) {
@@ -106,7 +132,7 @@ record Jump(int runTicks, boolean sprint, int ticks) {
         return Math.hypot(goal.getX() + 0.5 - s.x, goal.getZ() + 0.5 - s.z);
     }
 
-    static Input launch(Physics.State s, BlockPos goal, boolean sprint) {
+    private static Input launch(Physics.State s, BlockPos goal, boolean sprint) {
         float yaw = yaw(s, goal);
         return (sprint ? Input.sprint(yaw) : Input.walk(yaw)).jumping();
     }
