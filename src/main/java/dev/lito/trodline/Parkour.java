@@ -1,0 +1,290 @@
+package dev.aiassist.nav;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.phys.Vec3;
+
+/** Short sequences of player inputs for obstacles with no place to stand at the block centre. */
+final class Parkour {
+    private static final int MAX_FENCE = 6;
+    private static final int MAX_CLIMB = 16;
+    private static final int LADDER_REACH = 3;
+    private static final int MAX_CREEP_TICKS = 120;
+    private static final int MAX_SETTLE_TICKS = 24;
+    private static final int MAX_HOP_TICKS = 16;
+    private static final int CLIMB_TICKS_PER_BLOCK = 10;
+    private static final int BRAKE_LOOKAHEAD = 3;
+    // Outside a quarter-block post but still over the supporting block with room to brake.
+    private static final double SIDE = 0.58;
+    private static final double CORNER_OFFSET = 0.45;
+    // Stand on the 3/16 wide top of a ladder without pushing into the wall.
+    private static final double LIP = 0.17;
+    private static final double TOLERANCE = 0.04;
+    private final World world;
+    private final Physics.State body;
+    private final List<Input> keys = new ArrayList<>();
+    private final List<Vec3> path = new ArrayList<>();
+    private int index;
+
+    private Parkour(World world, Physics.State start) {
+        this.world = world;
+        body = start.copy();
+        path.add(position(body));
+    }
+
+    private static Vec3 position(Physics.State s) {
+        return new Vec3(s.x, s.y, s.z);
+    }
+
+    private static boolean fence(World w, BlockPos p) {
+        return w.loaded(p) && w.level().getBlockState(p).is(BlockTags.FENCES);
+    }
+
+    static void fences(World w, BlockPos at, Direction forward, List<Planner.Step> moves) {
+        BlockPos first = at.relative(forward);
+        boolean post = fence(w, first);
+        if (!post && !fence(w, first.above())) {
+            return;
+        }
+        boolean raised = !post && w.solid(first.getX(), first.getY(), first.getZ());
+        for (int i = 2; i <= MAX_FENCE; i++) {
+            BlockPos p = at.relative(forward, i);
+            if (!w.loaded(p)) {
+                break;
+            }
+            if (raised && w.standable(p.above(2))) {
+                add(w, at, p.above(2), Planner.Kind.SIDESTEP, moves);
+                break;
+            }
+            if (w.standable(p)) {
+                add(w, at, p, Planner.Kind.SIDESTEP, moves);
+                break;
+            }
+            if (!raised && !fence(w, p) && !fence(w, p.above())) {
+                break;
+            }
+        }
+    }
+
+    private static Direction wall(World w, BlockPos p) {
+        if (!w.loaded(p)) {
+            return null;
+        }
+        var state = w.level().getBlockState(p);
+        return state.is(Blocks.LADDER) ? state.getValue(LadderBlock.FACING).getOpposite() : null;
+    }
+
+    static void ladders(World w, BlockPos at, List<Planner.Step> moves) {
+        Direction support = wall(w, at.below());
+        if (support != null) {
+            BlockPos pillar = at.relative(support);
+            for (Direction side : List.of(support.getClockWise(), support.getCounterClockWise())) {
+                BlockPos around = pillar.relative(side);
+                if (wall(w, around.below()) == side.getOpposite() && wall(w, around) == null) {
+                    add(w, at, around, Planner.Kind.CLIMB, moves);
+                } else {
+                    findTop(w, at, around, side.getOpposite(), moves);
+                }
+            }
+        }
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            for (int gap = 1; gap <= LADDER_REACH; gap++) {
+                BlockPos p = at.relative(d, gap);
+                if (wall(w, p) == d || wall(w, p.above()) == d) {
+                    findTop(w, at, p, d, moves);
+                    break;
+                }
+                if (!w.loaded(p) || w.solid(p.getX(), p.getY(), p.getZ())) {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void findTop(World w, BlockPos at, BlockPos p, Direction face, List<Planner.Step> moves) {
+        if (wall(w, p) != face && wall(w, p.above()) != face) {
+            return;
+        }
+        BlockPos top = p.above();
+        while (wall(w, top) == face && top.getY() - at.getY() <= MAX_CLIMB) {
+            top = top.above();
+        }
+        if (top.getY() - at.getY() <= MAX_CLIMB) {
+            add(w, at, top, Planner.Kind.CLIMB, moves);
+        }
+    }
+
+    private static Vec3 aim(World w, BlockPos p) {
+        Direction face = wall(w, p.below());
+        Vec3 center = Vec3.atBottomCenterOf(p);
+        return face == null ? center : center.relative(face, LIP);
+    }
+
+    private static void add(World w, BlockPos at, BlockPos to, Planner.Kind kind, List<Planner.Step> moves) {
+        Vec3 origin = aim(w, at);
+        Physics.State s = Physics.State.standing(origin.x, w.floor(at), origin.z);
+        Parkour route = plan(w, s, at, to, kind);
+        if (route != null) {
+            moves.add(new Planner.Step(to, kind, route.keys.size() + 1));
+        }
+    }
+
+    static Parkour plan(World w, Physics.State s, BlockPos at, BlockPos to, Planner.Kind kind) {
+        if (!s.onGround || !w.loaded(to)) {
+            return null;
+        }
+        if (kind == Planner.Kind.CLIMB) {
+            Direction face = wall(w, to.below());
+            if (face == null) {
+                return null;
+            }
+            Direction from = wall(w, at.below());
+            boolean corner = from != null && from.getAxis() != face.getAxis();
+            for (boolean sprint : new boolean[]{false, true}) {
+                Parkour route = new Parkour(w, s);
+                if (route.climb(to, face, corner, sprint)) {
+                    return route;
+                }
+            }
+        } else {
+            Direction forward = Direction.getNearest(to.getX() - at.getX(), 0, to.getZ() - at.getZ());
+            for (Direction side : List.of(forward.getClockWise(), forward.getCounterClockWise())) {
+                Parkour route = new Parkour(w, s);
+                if (route.bypass(at, to, forward, side)) {
+                    return route;
+                }
+            }
+        }
+        return null;
+    }
+
+    Input next(Physics.State actual) {
+        if (position(actual).distanceTo(path.get(index)) > TOLERANCE) {
+            return Navigator.Drive.MISSED;
+        }
+        if (index == keys.size()) {
+            return actual.onGround ? Navigator.Drive.DONE : Navigator.Drive.MISSED;
+        }
+        // Check the remaining landing before leaving support. While edging along a post,
+        // keep enough of the path in sight to brake if a block is removed.
+        Input input = keys.get(index);
+        int end = actual.onGround && input.jump() ? keys.size() : Math.min(index + BRAKE_LOOKAHEAD, keys.size());
+        Physics.State check = actual.copy();
+        for (int i = index; i < end; i++) {
+            Physics.step(check, keys.get(i), world);
+            if (position(check).distanceTo(path.get(i + 1)) > TOLERANCE || !world.safeInFlight(check)) {
+                return Navigator.Drive.MISSED;
+            }
+        }
+        index++;
+        return input;
+    }
+
+    private boolean press(Input in) {
+        Physics.step(body, in, world);
+        keys.add(in);
+        path.add(position(body));
+        return world.safeInFlight(body);
+    }
+
+    private float toward(Vec3 target, double lead) {
+        return Planner.yaw(target.x - body.x - lead * body.vx, target.z - body.z - lead * body.vz);
+    }
+
+    private boolean climb(BlockPos to, Direction face, boolean corner, boolean sprint) {
+        Vec3 target = aim(world, to);
+        // Move along the top rung first. A diagonal launch from its middle hits the pillar.
+        if (corner && !creep(position(body).relative(face.getOpposite(), CORNER_OFFSET))) {
+            return false;
+        }
+        float yaw = corner ? Planner.yaw(face.getOpposite()) : toward(target, 0);
+        if (!press((sprint ? Input.sprint(yaw) : Input.walk(yaw)).jumping())) {
+            return false;
+        }
+        for (int tick = 0; tick < MAX_CLIMB * CLIMB_TICKS_PER_BLOCK; tick++) {
+            if (body.onGround) {
+                return Math.abs(body.y - target.y) < TOLERANCE && settle(target);
+            }
+            if (body.y < target.y - MAX_CLIMB || body.vy < -0.5) {
+                return false;
+            }
+            boolean onLadder = world.ladder(body.x, body.y, body.z);
+            Input in = Input.sprint(toward(target, corner ? 4 : 1));
+            if (corner && tick < 2) {
+                in = Input.sprint(yaw);
+            }
+            if (onLadder) {
+                in = Input.walk(toward(target.relative(face, 0.2), 4)).jumping();
+            }
+            if (!press(body.y < target.y - 0.2 ? in.jumping() : in)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean settle(Vec3 target) {
+        for (int tick = 0; tick < MAX_SETTLE_TICKS; tick++) {
+            if (position(body).distanceTo(target) < 0.09) {
+                return press(Input.still(0)) && body.onGround && press(Input.still(0)) && body.onGround;
+            }
+            if (!press(Input.walk(toward(target, 1))) || !body.onGround) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean bypass(BlockPos at, BlockPos to, Direction forward, Direction side) {
+        Vec3 start = Vec3.atBottomCenterOf(at).relative(side, SIDE);
+        Vec3 end = Vec3.atBottomCenterOf(to);
+        if (!creep(start)) {
+            return false;
+        }
+        if (to.getY() > at.getY()) {
+            if (!hop(start.relative(forward, 1).add(0, 1, 0), false, forward)) {
+                return false;
+            }
+            if (!press(Input.sprint(Planner.yaw(forward))) || !body.onGround) {
+                return false;
+            }
+            return hop(end, true, forward) && settle(end);
+        }
+        return creep(end.relative(side, SIDE)) && creep(end) && settle(end);
+    }
+
+    private boolean creep(Vec3 target) {
+        for (int tick = 0; tick < MAX_CREEP_TICKS; tick++) {
+            if (position(body).distanceTo(target) < TOLERANCE) {
+                return true;
+            }
+            Vec3 before = position(body);
+            if (!press(Input.creep(toward(target, 1))) || !body.onGround || position(body).equals(before)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean hop(Vec3 target, boolean sprint, Direction forward) {
+        float yaw = Planner.yaw(forward);
+        if (!press((sprint ? Input.sprint(yaw) : Input.walk(yaw)).jumping())) {
+            return false;
+        }
+        for (int tick = 0; tick < MAX_HOP_TICKS; tick++) {
+            if (body.onGround) {
+                return Math.abs(body.y - target.y) < TOLERANCE && position(body).distanceTo(target) < 0.65;
+            }
+            if (!press(Input.sprint(toward(target, 3)))) {
+                return false;
+            }
+        }
+        return false;
+    }
+}

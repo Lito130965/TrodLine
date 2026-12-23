@@ -23,7 +23,9 @@ public final class Planner {
         /** Swimming from water cell to water cell, or into water from the bank. */
         SWIM,
         /** Climbing out of water onto the bank. */
-        EXIT
+        EXIT,
+        /** Keep the order stable: roads persist move ordinals. */
+        SIDESTEP, CLIMB
     }
 
     /** One move: to this standing cell, by this kind, in about this many ticks. */
@@ -274,12 +276,18 @@ public final class Planner {
             return swims(at);
         }
         List<Step> moves = new ArrayList<>();
+        if (allowGaps) {
+            Parkour.ladders(world, at, moves);
+        }
         double here = world.floor(at);
         double slowdown = slowdown(at, here);
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BlockPos next = at.relative(d);
             if (!world.loaded(next)) {
                 continue;
+            }
+            if (allowGaps) {
+                Parkour.fences(world, at, d, moves);
             }
             BlockPos land = landing(at, next);
             if (land != null) {

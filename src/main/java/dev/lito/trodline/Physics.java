@@ -12,7 +12,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 /**
  * The game's own movement of a player's body, tick by tick, worked out ahead: the same numbers and the same order as
  * the game (LivingEntity.aiStep and travel, Entity.move), so a run, a jump or a fall can be foreseen to the hundredth
- * of a block before the avatar tries it. Only plain ground and air: water, ladders and slippery blocks come later.
+ * of a block before the avatar tries it. Climbing uses the ladder at the feet, as in vanilla. Water uses separate estimates.
  */
 public final class Physics {
     /** A player's body. */
@@ -37,6 +37,8 @@ public final class Physics {
     public static final float FRICTION = 0.6F;
     /** Ticks between jumps while the jump key is held. */
     static final int JUMP_DELAY = 10;
+    private static final float CLIMB_LIMIT = 0.15F;
+    private static final double CLIMB_IMPULSE = 0.2;
     private static final double TINY = 0.003;
     private static final double EPS = 1.0E-7;
 
@@ -49,6 +51,10 @@ public final class Physics {
      */
     public interface Terrain {
         Iterable<VoxelShape> colliders(AABB box);
+
+        default boolean ladder(double x, double y, double z) {
+            return false;
+        }
 
         /** The friction of the block under a body standing here (0.6 for most, 0.98 for ice). */
         default float friction(double x, double y, double z) {
@@ -164,7 +170,15 @@ public final class Physics {
             s.vx += ix * cos - iz * sin;
             s.vz += iz * cos + ix * sin;
         }
+        if (terrain.ladder(s.x, s.y, s.z)) {
+            s.vx = Mth.clamp(s.vx, -CLIMB_LIMIT, CLIMB_LIMIT);
+            s.vz = Mth.clamp(s.vz, -CLIMB_LIMIT, CLIMB_LIMIT);
+            s.vy = Math.max(s.vy, -CLIMB_LIMIT);
+        }
         move(s, terrain, in.sneak());
+        if ((s.horizontalCollision || in.jump()) && terrain.ladder(s.x, s.y, s.z)) {
+            s.vy = CLIMB_IMPULSE;
+        }
         s.vx *= drag;
         s.vz *= drag;
         s.vy = (s.vy - GRAVITY) * DRAG_Y;

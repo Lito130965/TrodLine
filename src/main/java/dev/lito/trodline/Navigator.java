@@ -356,6 +356,7 @@ public final class Navigator {
         /** A jump came down off its cell. */
         static final Input MISSED = Input.still(0);
         private boolean leftGround;
+        private Parkour maneuver;
 
         Input keys(Segment seg, boolean last, Physics.State s, boolean wet, World terrain) {
             float yaw = Planner.yaw(seg.to().x - s.x, seg.to().z - s.z);
@@ -391,6 +392,12 @@ public final class Navigator {
                         return DONE;
                     }
                     return Input.walk(yaw).jumping();
+                }
+                case SIDESTEP, CLIMB -> {
+                    if (maneuver == null) {
+                        maneuver = Parkour.plan(terrain, s, BlockPos.containing(seg.from()), BlockPos.containing(seg.to()), seg.kind());
+                    }
+                    return maneuver == null ? MISSED : maneuver.next(s);
                 }
                 case JUMP, ASCEND -> {
                     BlockPos goal = BlockPos.containing(seg.to());

@@ -52,6 +52,11 @@ public final class World implements Physics.Terrain {
         return f == 1.0F ? level.getBlockState(under(x, y, z)).getBlock().getJumpFactor() : f;
     }
 
+    @Override
+    public boolean ladder(double x, double y, double z) {
+        return level.getBlockState(BlockPos.containing(x, y, z)).is(net.minecraft.world.level.block.Blocks.LADDER);
+    }
+
     public boolean solid(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
         return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
