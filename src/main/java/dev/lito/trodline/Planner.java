@@ -298,6 +298,7 @@ public final class Planner {
             }
             if (allowGaps && (land == null || world.floor(land) < here - Physics.STEP) && open(next, 0, 1)) {
                 jumpsOver(at, d.getStepX(), d.getStepZ(), moves);
+                staggeredJumps(at, d, moves);
             }
         }
         // Diagonals on about level ground, when both corners are clear for the whole body.
@@ -306,13 +307,18 @@ public final class Planner {
             Direction a = around[i];
             Direction b = around[(i + 1) % 4];
             BlockPos next = at.relative(a).relative(b);
-            if (allowGaps && world.loaded(next) && !world.standable(next) && open(next, 0, 1)
-                    && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
-                jumpsOver(at, next.getX() - at.getX(), next.getZ() - at.getZ(), moves);
+            if (!world.loaded(next) || !open(at.relative(a), 0, 1) || !open(at.relative(b), 0, 1)) {
+                continue;
             }
-            if (world.loaded(next) && world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP
-                    && open(at.relative(a), 0, 1) && open(at.relative(b), 0, 1)) {
+            if (world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP) {
                 moves.add(new Step(next, Kind.DIAGONAL, DIAGONAL_BLOCK * slowdown));
+            } else if (allowGaps) {
+                // A raised corner needs a jump even when it touches the takeoff block.
+                if (world.standable(next.above())) {
+                    tryJump(at, next, moves);
+                } else if (open(next, 0, 1)) {
+                    jumpsOver(at, next.getX() - at.getX(), next.getZ() - at.getZ(), moves);
+                }
             }
         }
         return moves;
@@ -414,6 +420,36 @@ public final class Planner {
         return t;
     }
 
+    /** Each open edge owns the offsets closer to its normal than to either perpendicular.
+     * Equal offsets already belong to the diagonal rays. Check each arc independently. */
+    private void staggeredJumps(BlockPos at, Direction forward, List<Step> moves) {
+        int reach = MOST_GAP + 1;
+        Direction side = forward.getClockWise();
+        for (int ahead = 2; ahead < reach; ahead++) {
+            BlockPos center = at.relative(forward, ahead);
+            for (int offset = 1; offset < ahead && ahead * ahead + offset * offset <= reach * reach; offset++) {
+                BlockPos left = center.relative(side, -offset);
+                BlockPos right = center.relative(side, offset);
+                if (world.loaded(left)) {
+                    tryJump(at, left, moves);
+                }
+                if (world.loaded(right)) {
+                    tryJump(at, right, moves);
+                }
+            }
+        }
+    }
+
+    private void tryJump(BlockPos at, BlockPos column, List<Step> moves) {
+        BlockPos land = landing(at, column);
+        if (land != null) {
+            double ticks = jumpTicks(at, land);
+            if (ticks > 0) {
+                moves.add(new Step(land, Kind.JUMP, ticks));
+            }
+        }
+    }
+
     /** Consider each landing, including jumps over a walkable depression. Physics decides reach. */
     private void jumpsOver(BlockPos at, int dx, int dz, List<Step> moves) {
         for (int distance = 2; distance * Math.hypot(dx, dz) <= MOST_GAP + 1; distance++) {
@@ -421,13 +457,7 @@ public final class Planner {
             if (!world.loaded(column)) {
                 break;
             }
-            BlockPos land = landing(at, column);
-            if (land != null) {
-                double ticks = jumpTicks(at, land);
-                if (ticks > 0) {
-                    moves.add(new Step(land, Kind.JUMP, ticks));
-                }
-            }
+            tryJump(at, column, moves);
             if (!open(column, 0, 1)) {
                 break;
             }
