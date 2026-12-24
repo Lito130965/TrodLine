@@ -1,4 +1,4 @@
-package dev.lito.liwalk;
+package dev.lito.trodline;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -144,7 +144,7 @@ public final class Navigator {
             failure = null;
         }
 
-        public static final boolean PROFILE = Boolean.getBoolean("liwalk.profile");
+        public static final boolean PROFILE = Boolean.getBoolean("trodline.profile");
 
         /** Null while planning. The caller holds position until a route or a refusal is ready. */
         public Start tick() {
@@ -157,7 +157,7 @@ public final class Navigator {
             Planner.Budget budget = new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK);
             Start result = advance(budget);
             long elapsed = System.nanoTime() - started;
-            LiWalk.LOGGER.info("[slice] tick={} wall={} cpu={} node={} done={} return={}",
+            TrodLine.LOGGER.info("[slice] tick={} wall={} cpu={} node={} done={} return={}",
                     world.level().getGameTime(), elapsed, cpu.getCurrentThreadCpuTime() - before,
                     budget.longestNode, result != null, outbound != null);
             return result;
@@ -194,7 +194,7 @@ public final class Navigator {
                         BlockPos at = i == 0 ? start : steps.get(i - 1).to();
                         Planner.Step step = steps.get(i);
                         failure = step.kind() + " from " + at.toShortString() + " to " + step.to().toShortString();
-                        LiWalk.LOGGER.info("[nav] rejected {} in simulation", failure);
+                        TrodLine.LOGGER.info("[nav] rejected {} in simulation", failure);
                         if (planner.reject(at, step) && best == null) {
                             search = planner.new Search(start, goals, roadsOnly);
                             continue;
@@ -624,7 +624,7 @@ public final class Navigator {
         if (roads != null && walked.size() == stepsFrom(origin)) {
             roads.remember(world.level(), origin, walked);
         }
-        LiWalk.LOGGER.info("[nav] arrived in {} ticks (foreseen {}), {} new ways; segments taken/foreseen: {}", total,
+        TrodLine.LOGGER.info("[nav] arrived in {} ticks (foreseen {}), {} new ways; segments taken/foreseen: {}", total,
                 Math.round(foreseen), replans, went);
         return end(body, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
                 + Math.round(foreseen) + ")" + (fromRoad > 0 ? "; " + fromRoad + " of its moves by a known road" : "")
@@ -650,7 +650,7 @@ public final class Navigator {
      */
     private Outcome replan(Body body, String why, boolean moveFailed) {
         body.drive(new Input(0, 0, body.entity().getYRot(), false, false, true));
-        LiWalk.LOGGER.info("[nav] {} after {} ticks; segments taken/foreseen so far: {}", why, total, went);
+        TrodLine.LOGGER.info("[nav] {} after {} ticks; segments taken/foreseen so far: {}", why, total, went);
         if (index < segments.size()) {
             Segment failed = segments.get(index);
             for (int i = failed.first(); i <= failed.last(); i++) {

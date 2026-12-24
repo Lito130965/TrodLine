@@ -1,4 +1,4 @@
-package dev.lito.liwalk;
+package dev.lito.trodline;
 
 /**
  * What a player's hands do in one tick: the keys held and where it faces. The movement engine drives a body

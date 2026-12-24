@@ -1,11 +1,11 @@
-package dev.lito.liwalk.test;
+package dev.lito.trodline.test;
 
-import dev.lito.liwalk.Body;
-import dev.lito.liwalk.Input;
-import dev.lito.liwalk.KeysMoveControl;
-import dev.lito.liwalk.Navigator;
-import dev.lito.liwalk.Physics;
-import dev.lito.liwalk.World;
+import dev.lito.trodline.Body;
+import dev.lito.trodline.Input;
+import dev.lito.trodline.KeysMoveControl;
+import dev.lito.trodline.Navigator;
+import dev.lito.trodline.Physics;
+import dev.lito.trodline.World;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;

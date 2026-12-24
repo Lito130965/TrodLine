@@ -1,4 +1,4 @@
-package dev.lito.liwalk;
+package dev.lito.trodline;
 
 import java.util.ArrayList;
 import java.util.HashMap;

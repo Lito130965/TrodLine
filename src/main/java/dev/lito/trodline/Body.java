@@ -1,4 +1,4 @@
-package dev.lito.liwalk;
+package dev.lito.trodline;
 
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.BlockHitResult;

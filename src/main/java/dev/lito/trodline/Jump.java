@@ -1,4 +1,4 @@
-package dev.lito.liwalk;
+package dev.lito.trodline;
 
 import net.minecraft.core.BlockPos;
 

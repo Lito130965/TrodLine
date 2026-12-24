@@ -1,6 +1,6 @@
-package dev.lito.liwalk.test;
+package dev.lito.trodline.test;
 
-import dev.lito.liwalk.LiWalk;
+import dev.lito.trodline.TrodLine;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -13,7 +13,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 /** The engine walks a body that is not the assistant's avatar, in a game where the assistant is not installed. */
-@GameTestHolder(LiWalk.MOD_ID)
+@GameTestHolder(TrodLine.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class BodyTests {
     private static final String COURSE = "course_32";

@@ -3,11 +3,11 @@ plugins {
     id 'net.neoforged.moddev'
 }
 
-version = walk_version
+version = trodline_version
 group = 'dev.lito'
 
 base {
-    archivesName = 'liwalk'
+    archivesName = 'trodline'
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -25,13 +25,13 @@ neoForge {
         gameTestServer {
             type = "gameTestServer"
             jvmArguments.addAll '-Xmx1536M'
-            systemProperty 'neoforge.enabledGameTestNamespaces', 'liwalk'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'trodline'
             logLevel = org.slf4j.event.Level.DEBUG
         }
     }
 
     mods {
-        liwalk {
+        trodline {
             sourceSet(sourceSets.main)
             // The game tests: in the runs, never in the jar
             sourceSet(sourceSets.test)
@@ -46,7 +46,7 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
             neo_version_range      : neo_version_range,
             loader_version_range   : loader_version_range,
             mod_license            : mod_license,
-            walk_version           : walk_version,
+            trodline_version           : trodline_version,
     ]
     inputs.properties replaceProperties
     expand replaceProperties
