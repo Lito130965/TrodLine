@@ -3,6 +3,7 @@ package dev.lito.trodline;
 import java.util.Map;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -278,19 +279,25 @@ public final class World implements Physics.Terrain {
     Physics.Water immersion(Physics.State s) {
         AABB box = Physics.box(s.x, s.y, s.z).deflate(0.001);
         double depth = 0;
+        boolean touched = false;
         Vec3 flow = Vec3.ZERO;
-        for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ),
-                BlockPos.containing(box.maxX, box.maxY, box.maxZ))) {
-            var fluid = level.getFluidState(pos);
-            if (fluid.is(FluidTags.WATER)) {
-                double amount = pos.getY() + fluid.getHeight(level, pos) - box.minY;
-                if (amount > 0) {
-                    depth = Math.max(depth, amount);
-                    flow = flow.add(fluid.getFlow(level, pos));
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        // In the game's own order: water that is still shallow so far pushes by its depth.
+        for (int x = Mth.floor(box.minX); x < Mth.ceil(box.maxX); x++) {
+            for (int y = Mth.floor(box.minY); y < Mth.ceil(box.maxY); y++) {
+                for (int z = Mth.floor(box.minZ); z < Mth.ceil(box.maxZ); z++) {
+                    var fluid = level.getFluidState(pos.set(x, y, z));
+                    double amount = fluid.is(FluidTags.WATER) ? y + fluid.getHeight(level, pos) - box.minY : -1;
+                    if (amount >= 0) {
+                        depth = Math.max(depth, amount);
+                        touched = true;
+                        Vec3 current = fluid.getFlow(level, pos);
+                        flow = flow.add(depth < Physics.SHALLOW ? current.scale(depth) : current);
+                    }
                 }
             }
         }
-        return depth == 0 ? null : new Physics.Water(depth, flow.normalize());
+        return touched ? new Physics.Water(depth, flow.normalize()) : null;
     }
 
     /** The cell the body is in: the water cell it swims in, or the cell it stands in. */

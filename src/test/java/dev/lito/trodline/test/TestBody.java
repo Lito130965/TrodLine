@@ -56,6 +56,12 @@ final class TestBody extends PathfinderMob implements Body {
         outcome = null;
     }
 
+    void follow(Navigator navigator) {
+        asked = null;
+        way = navigator;
+        outcome = null;
+    }
+
     @Override
     protected void customServerAiStep() {
         if (asked != null) {

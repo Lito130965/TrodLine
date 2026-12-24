@@ -549,4 +549,71 @@ public final class NavigatorTests {
             helper.succeed();
         });
     }
+
+    /** How far the time taken may be from the one foreseen: a tenth, or the few ticks a body bobs at the bank. */
+    private static final double TIME_SLACK = 0.1;
+    private static final int BOBBING = 5;
+
+    /** A channel of ten blocks between two banks, its water from a row of sources: all along it, or at one end. */
+    private static void swimsOnTime(GameTestHelper helper, int firstSource, int lastSource) {
+        final int near = 4;
+        final int far = 13;
+        final int flowing = 60;
+        Course.floor(helper, 1, near - 1, Course.FLOOR);
+        Course.floor(helper, far + 1, 18, Course.FLOOR);
+        for (int x = near - 1; x <= far + 1; x++) {
+            for (int z = 1; z <= 5; z++) {
+                helper.setBlock(new BlockPos(x, Course.FLOOR - 1, z), Blocks.STONE);
+            }
+            // Walls, not banks: there is no way but through the water.
+            for (int y = Course.FLOOR; y <= Course.FLOOR + 2; y++) {
+                helper.setBlock(new BlockPos(x, y, 1), Blocks.STONE);
+                helper.setBlock(new BlockPos(x, y, 5), Blocks.STONE);
+            }
+        }
+        for (int x = firstSource; x <= lastSource; x++) {
+            for (int z = 2; z <= 4; z++) {
+                helper.setBlock(new BlockPos(x, Course.FLOOR, z), Blocks.WATER);
+            }
+        }
+        BlockPos end = new BlockPos(16, Course.FLOOR + 1, 3);
+        TestBody body = Course.at(helper, 2.5, Course.FLOOR + 1, 3.5);
+        double[] foreseen = {0};
+        int[] walked = {0};
+        int[] wet = {0};
+        helper.runAfterDelay(flowing, () -> {
+            Navigator.Start start = Navigator.start(new World(helper.getLevel()), body.blockPosition(), helper.absolutePos(end));
+            helper.assertTrue(start.navigator() != null, "no way: " + start.refused());
+            foreseen[0] = start.navigator().foreseenTicks();
+            body.follow(start.navigator());
+        });
+        helper.onEachTick(() -> {
+            walked[0] += body.keys() != null ? 1 : 0;
+            wet[0] += body.isInWater() ? 1 : 0;
+        });
+        helper.succeedWhen(() -> {
+            helper.assertTrue(body.outcome != null, "still swimming at " + helper.relativeVec(body.position()));
+            helper.assertTrue(body.outcome.ok() && body.blockPosition().equals(helper.absolutePos(end)), body.outcome.message());
+            TrodLine.LOGGER.info("[test] {}: {} ticks of {} foreseen, {} in the water", helper.testInfo.getTestName(), walked[0],
+                    foreseen[0], wet[0]);
+            helper.assertTrue(wet[0] > far - near, "never swam");
+            helper.assertTrue(Math.abs(walked[0] - foreseen[0]) <= Math.max(BOBBING, foreseen[0] * TIME_SLACK),
+                    "took " + walked[0] + " ticks of " + foreseen[0]);
+        });
+    }
+
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = 500)
+    public static void swimsStillWaterInTheTimeForeseen(GameTestHelper helper) {
+        swimsOnTime(helper, 4, 13);
+    }
+
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = 500)
+    public static void swimsWithTheCurrentInTheTimeForeseen(GameTestHelper helper) {
+        swimsOnTime(helper, 6, 6);
+    }
+
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = 700)
+    public static void swimsAgainstTheCurrentInTheTimeForeseen(GameTestHelper helper) {
+        swimsOnTime(helper, 11, 11);
+    }
 }

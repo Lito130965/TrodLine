@@ -128,6 +128,37 @@ public final class Physics {
 
     /** One game tick of the body under these keys. */
     public static void step(State s, Input in, Terrain terrain) {
+        walk(s, in, terrain, null);
+    }
+
+    private static void walk(State s, Input in, Terrain terrain, World water) {
+        settle(s);
+        boolean sprinting = in.sprinting();
+        if (!in.jump()) {
+            s.jumpDelay = 0;
+        } else if (s.onGround) {
+            takeOff(s, in, terrain);
+        }
+        float friction = terrain.friction(s.x, s.y, s.z);
+        float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
+        float speed = s.onGround ? groundSpeed(sprinting) * (0.21600002F / (friction * friction * friction)) : airSpeed(sprinting);
+        push(s, in, speed);
+        if (terrain.ladder(s.x, s.y, s.z)) {
+            s.vx = Mth.clamp(s.vx, -CLIMB_LIMIT, CLIMB_LIMIT);
+            s.vz = Mth.clamp(s.vz, -CLIMB_LIMIT, CLIMB_LIMIT);
+            s.vy = Math.max(s.vy, -CLIMB_LIMIT);
+        }
+        move(s, terrain, in.sneak(), water);
+        if ((s.horizontalCollision || in.jump()) && terrain.ladder(s.x, s.y, s.z)) {
+            s.vy = CLIMB_IMPULSE;
+        }
+        s.vx *= drag;
+        s.vz *= drag;
+        s.vy = (s.vy - GRAVITY) * DRAG_Y;
+    }
+
+    /** What every tick begins with: the pause between jumps runs down, and motion too small to see is dropped. */
+    private static void settle(State s) {
         if (s.jumpDelay > 0) {
             s.jumpDelay--;
         }
@@ -140,26 +171,26 @@ public final class Physics {
         if (Math.abs(s.vz) < TINY) {
             s.vz = 0;
         }
-        boolean sprinting = in.sprinting();
-        if (in.jump()) {
-            if (s.onGround && s.jumpDelay == 0) {
-                s.vy = JUMP * terrain.jumpFactor(s.x, s.y, s.z);
-                if (sprinting) {
-                    float f = in.yaw() * (float) (Math.PI / 180.0);
-                    s.vx += -Mth.sin(f) * SPRINT_JUMP_BOOST;
-                    s.vz += Mth.cos(f) * SPRINT_JUMP_BOOST;
-                }
-                s.jumpDelay = JUMP_DELAY;
-            }
-        } else {
-            s.jumpDelay = 0;
+    }
+
+    private static void takeOff(State s, Input in, Terrain terrain) {
+        if (s.jumpDelay > 0) {
+            return;
         }
+        s.vy = JUMP * terrain.jumpFactor(s.x, s.y, s.z);
+        if (in.sprinting()) {
+            float f = in.yaw() * (float) (Math.PI / 180.0);
+            s.vx += -Mth.sin(f) * SPRINT_JUMP_BOOST;
+            s.vz += Mth.cos(f) * SPRINT_JUMP_BOOST;
+        }
+        s.jumpDelay = JUMP_DELAY;
+    }
+
+    /** The keys' push: along the facing, no stronger for two keys than for one. */
+    private static void push(State s, Input in, float speed) {
         float keys = in.sneak() ? SNEAK_SCALE : 1F;
         double strafe = in.strafe() * keys * INPUT_SCALE;
         double forward = in.forward() * keys * INPUT_SCALE;
-        float friction = terrain.friction(s.x, s.y, s.z);
-        float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
-        float speed = s.onGround ? groundSpeed(sprinting) * (0.21600002F / (friction * friction * friction)) : airSpeed(sprinting);
         double len = strafe * strafe + forward * forward;
         if (len >= EPS) {
             double scale = len > 1.0 ? 1.0 / Math.sqrt(len) : 1.0;
@@ -170,49 +201,54 @@ public final class Physics {
             s.vx += ix * cos - iz * sin;
             s.vz += iz * cos + ix * sin;
         }
-        if (terrain.ladder(s.x, s.y, s.z)) {
-            s.vx = Mth.clamp(s.vx, -CLIMB_LIMIT, CLIMB_LIMIT);
-            s.vz = Mth.clamp(s.vz, -CLIMB_LIMIT, CLIMB_LIMIT);
-            s.vy = Math.max(s.vy, -CLIMB_LIMIT);
-        }
-        move(s, terrain, in.sneak());
-        if ((s.horizontalCollision || in.jump()) && terrain.ladder(s.x, s.y, s.z)) {
-            s.vy = CLIMB_IMPULSE;
-        }
-        s.vx *= drag;
-        s.vz *= drag;
-        s.vy = (s.vy - GRAVITY) * DRAG_Y;
     }
 
     record Water(double depth, Vec3 flow) {}
     private static final double CURRENT_PUSH = 0.014;
     private static final double FLOAT_UP = 0.04;
     private static final double WATER_DRAG = 0.8;
+    private static final double WATER_SPRINT_DRAG = 0.9;
     private static final double BANK_BOOST = 0.3;
-    private static final double SHALLOW = 0.4;
+    static final double SHALLOW = 0.4;
+
+    private static void carry(State s, Water water) {
+        s.vx += water.flow.x * CURRENT_PUSH;
+        s.vy += water.flow.y * CURRENT_PUSH;
+        s.vz += water.flow.z * CURRENT_PUSH;
+    }
+
+    /** One tick where there may be water: swimming when the body touches any, as the game decides it at the tick's start. */
+    public static void advance(State s, Input in, World world) {
+        Water water = world.immersion(s);
+        if (water == null) {
+            walk(s, in, world, world);
+        } else {
+            swim(s, in, water, world);
+        }
+    }
 
     /** LivingEntity.travel in water with the jump key held to rise. Keep inertia across
      * the waterline instead of resetting the body at each cell. */
     static void swim(State s, Input in, Water water, World world) {
-        Vec3 push = water.flow.scale(CURRENT_PUSH);
-        s.vx += push.x;
-        s.vy += push.y;
-        s.vz += push.z;
-        if (in.jump()) {
-            if (s.onGround && water.depth <= SHALLOW) {
-                s.vy = JUMP;
-            } else {
-                s.vy += FLOAT_UP;
-            }
+        carry(s, water);
+        settle(s);
+        if (!in.jump()) {
+            s.jumpDelay = 0;
+        } else if (s.onGround && water.depth <= SHALLOW) {
+            takeOff(s, in, world);
+        } else {
+            s.vy += FLOAT_UP;
         }
-        float angle = in.yaw() * (float) (Math.PI / 180);
-        s.vx -= Mth.sin(angle) * AIR_SPEED * INPUT_SCALE * in.forward();
-        s.vz += Mth.cos(angle) * AIR_SPEED * INPUT_SCALE * in.forward();
+        push(s, in, AIR_SPEED);
         double y = s.y;
-        move(s, world, false);
-        s.vx *= WATER_DRAG;
-        s.vz *= WATER_DRAG;
-        s.vy = s.vy * WATER_DRAG - GRAVITY / 16;
+        move(s, world, in.sneak(), null);
+        double drag = in.sprinting() ? WATER_SPRINT_DRAG : WATER_DRAG;
+        s.vx *= drag;
+        s.vz *= drag;
+        s.vy *= WATER_DRAG;
+        if (!in.sprinting()) {
+            s.vy -= GRAVITY / 16;
+        }
         if (s.horizontalCollision) {
             AABB over = box(s.x + s.vx, y + STEP + s.vy, s.z + s.vz);
             if (world.level().noCollision(over) && !world.level().containsAnyLiquid(over)) {
@@ -222,7 +258,7 @@ public final class Physics {
     }
 
     /** The body goes as far as the blocks let it, up a step on the ground, and then the block slows it. */
-    private static void move(State s, Terrain terrain, boolean sneak) {
+    private static void move(State s, Terrain terrain, boolean sneak, World entering) {
         Vec3 want = new Vec3(s.vx, s.vy, s.vz);
         if (sneak && s.onGround && want.y <= 0) {
             want = backOffEdge(box(s.x, s.y, s.z), want, terrain);
@@ -236,6 +272,11 @@ public final class Physics {
         s.z += got.z;
         s.horizontalCollision = hitX || hitZ;
         s.onGround = hitY && want.y < 0;
+        // A body that was dry looks for water once more where it has come to, and the current takes it on this very tick.
+        Water water = entering == null ? null : entering.immersion(s);
+        if (water != null) {
+            carry(s, water);
+        }
         if (hitX) {
             s.vx = 0;
         }

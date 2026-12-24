@@ -567,9 +567,7 @@ public final class Navigator {
             if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
                 return blocked(seg, s);
             }
-            boolean crossing = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT;
-            Physics.Water water = crossing ? world.immersion(s) : null;
-            Input keys = drive.keys(seg, following(segments, index), s, water != null, world);
+            Input keys = drive.keys(seg, following(segments, index), s, world.immersion(s) != null, world);
             if (keys == Drive.MISSED) {
                 return blocked(seg, s);
             }
@@ -592,11 +590,7 @@ public final class Navigator {
             } else {
                 held = keys;
             }
-            if (water != null) {
-                Physics.swim(s, held, water, world);
-            } else {
-                Physics.step(s, held, world);
-            }
+            Physics.advance(s, held, world);
         }
     }
 
