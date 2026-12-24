@@ -315,6 +315,8 @@ public final class Planner {
     /** The moves from a water cell: on through the water, or out onto a bank no higher than a jump from it. */
     private List<Step> swims(BlockPos at) {
         List<Step> moves = new ArrayList<>();
+        // Caught by a current that runs off an edge: through more of it is the way out, if the forecast makes it.
+        boolean caught = !world.swimmable(at);
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BlockPos next = at.relative(d);
             if (!world.loaded(next)) {
@@ -322,7 +324,8 @@ public final class Planner {
             }
             for (int dy = 1; dy >= -1; dy--) {
                 BlockPos cell = next.above(dy);
-                if (world.swimmable(cell) && (dy <= 0 || world.swimmable(at.above()))) {
+                if ((world.swimmable(cell) || caught && world.afloat(cell))
+                        && (dy <= 0 || world.water(at.above()) && world.open(at.getX(), at.getY() + 2, at.getZ()))) {
                     moves.add(new Step(cell, Kind.SWIM, world.open(cell.getX(), cell.getY() + 2, cell.getZ()) ? SWIM_BLOCK : SWIM_LOW));
                     break;
                 }
@@ -337,7 +340,7 @@ public final class Planner {
 
     /** The moves a body standing at this cell can make, judged by the heights it stands on, not just the cells. */
     List<Step> moves(BlockPos at) {
-        if (world.swimmable(at)) {
+        if (world.afloat(at)) {
             return swims(at);
         }
         List<Step> moves = new ArrayList<>();

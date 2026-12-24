@@ -2,6 +2,9 @@ package dev.lito.trodline.test;
 
 import static dev.lito.trodline.test.Course.FLOOR;
 
+import java.util.Collection;
+import java.util.stream.IntStream;
+
 import dev.lito.trodline.Navigator;
 import dev.lito.trodline.Planner;
 import dev.lito.trodline.TrodLine;
@@ -9,10 +12,13 @@ import dev.lito.trodline.World;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestGenerator;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -177,6 +183,40 @@ public final class SurvivalWalkTests {
             helper.assertTrue(body.outcome != null, "still planning a crossing");
             helper.assertFalse(body.outcome.ok(), "crossed a waterfall");
             helper.assertTrue(body.onGround() && !body.isInWater(), "washed over the edge");
+        });
+    }
+
+    private static final int REPEATS = 10;
+
+    /** Already in the stream, wherever it caught it: out on the bank before the edge, every time. */
+    @GameTestGenerator
+    public static Collection<TestFunction> getsOutOfACurrentBeforeTheEdge() {
+        return IntStream.range(0, REPEATS).mapToObj(i -> new TestFunction("defaultBatch", "survivalwalktests.getsoutofacurrentbeforetheedge" + i,
+                TrodLine.MOD_ID + ":" + Course.TEMPLATE, Rotation.NONE, WALK_TICKS, 0, true,
+                helper -> getsOutOfACurrent(helper, 5.5 + 0.5 * i))).toList();
+    }
+
+    private static void getsOutOfACurrent(GameTestHelper helper, double x) {
+        final int source = 4;
+        final int edge = 12;
+        final int flowing = 60;
+        for (int i = source - 1; i <= edge; i++) {
+            for (int z = 2; z <= 4; z++) {
+                helper.setBlock(new BlockPos(i, FLOOR, z), z == 3 && i >= source ? Blocks.AIR : Blocks.STONE);
+                helper.setBlock(new BlockPos(i, FLOOR - 1, z), Blocks.STONE);
+            }
+        }
+        helper.setBlock(new BlockPos(source, FLOOR, 3), Blocks.WATER);
+        BlockPos bank = helper.absolutePos(new BlockPos(source, FLOOR + 1, 2));
+        TestBody[] caught = {null};
+        helper.runAfterDelay(flowing, () -> {
+            caught[0] = Course.at(helper, x, FLOOR, 3.5);
+            caught[0].walkTo(bank);
+        });
+        helper.succeedWhen(() -> {
+            helper.assertTrue(caught[0] != null && caught[0].outcome != null, "still in the stream");
+            helper.assertTrue(caught[0].outcome.ok() && caught[0].blockPosition().equals(bank),
+                    caught[0].outcome.message() + ", at " + helper.relativeVec(caught[0].position()));
         });
     }
 

@@ -436,7 +436,8 @@ public final class Navigator {
     /** A straight run can cover many blocks. Check the next footholds while there is still room to brake. */
     private boolean supportAhead(Body body, Segment seg) {
         if (seg.kind() == Planner.Kind.SWIM) {
-            return world.swimmable(steps.get(seg.last()).to());
+            BlockPos cell = steps.get(seg.last()).to();
+            return world.swimmable(cell) || world.afloat(cell) && !world.swimmable(stepFrom(seg.last()));
         }
         if (seg.kind() == Planner.Kind.DESCEND || seg.kind() == Planner.Kind.EXIT) {
             return world.standable(steps.get(seg.last()).to());
@@ -727,7 +728,7 @@ public final class Navigator {
     }
 
     private boolean startsFrom(Body body, BlockPos here) {
-        return body.entity().onGround() && world.canLand(here) || world.swimmable(here);
+        return body.entity().onGround() && world.canLand(here) || world.afloat(here);
     }
 
     private Outcome resume(Body body) {

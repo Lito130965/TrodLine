@@ -230,8 +230,13 @@ public final class World implements Physics.Terrain {
 
     /** A cell a body can swim in: water at the feet, nothing solid. */
     public boolean swimmable(BlockPos feet) {
+        return afloat(feet) && safeCurrent(feet);
+    }
+
+    /** Water a body can be in with its head out, wherever it runs: no place to go into, but one to get out of. */
+    boolean afloat(BlockPos feet) {
         return water(feet) && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
-                && open(feet.getX(), feet.getY() + 1, feet.getZ()) && safeCurrent(feet);
+                && open(feet.getX(), feet.getY() + 1, feet.getZ());
     }
 
     /** Follow the downstream branches as far as a water source can spread. A waterfall or
@@ -303,7 +308,7 @@ public final class World implements Physics.Terrain {
     /** The cell the body is in: the water cell it swims in, or the cell it stands in. */
     public static BlockPos bodyCell(World world, double x, double y, double z) {
         BlockPos feet = BlockPos.containing(x, y, z);
-        if (world.swimmable(feet) || world.fenceTop(feet)) {
+        if (world.afloat(feet) || world.fenceTop(feet)) {
             return feet;
         }
         BlockPos cell = cellOf(x, y, z);
