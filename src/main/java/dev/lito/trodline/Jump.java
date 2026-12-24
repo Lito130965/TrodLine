@@ -9,8 +9,8 @@ record Jump(Input first, int ticks) {
     private static final double LANDING_MARGIN = 0.08;
     private static final int MAX_BACKUP = 5;
     private static final double LONG_JUMP = 3.7;
-    private static final int MAX_RUN = 7;
-    private static final int MAX_FLIGHT = 24;
+    static final int MAX_RUN = 7;
+    static final int MAX_FLIGHT = 24;
     private static final double STOP_SPEED = 0.04;
     private static final double CENTER = 0.34;
 
@@ -19,8 +19,7 @@ record Jump(Input first, int ticks) {
             return null;
         }
         double floor = world.floor(goal);
-        // Leave room for the height of the arc above the takeoff point.
-        if (start.y - floor > Planner.MOST_FALL - 1 || floor - start.y > MAX_RISE) {
+        if (!inHeight(floor - start.y)) {
             return null;
         }
         Jump direct = approach(world, start, goal, floor);
@@ -43,6 +42,11 @@ record Jump(Input first, int ticks) {
             }
         }
         return null;
+    }
+
+    /** Leaves room for the height of the arc above the takeoff point. */
+    private static boolean inHeight(double rise) {
+        return -rise <= Planner.MOST_FALL - 1 && rise <= MAX_RISE;
     }
 
     /** Real takeoffs can start off centre after a turn or a push. Try one supported
@@ -79,7 +83,56 @@ record Jump(Input first, int ticks) {
         return null;
     }
 
+    /**
+     * Whether a body in the air can still come down on the goal if nothing at all is in its way. Blocks only take
+     * height and speed from it, so where this says no the model would say no as well, a hundred times dearer.
+     */
+    static boolean canReach(Physics.State s, BlockPos goal, double floor) {
+        return glides(toStand(s, goal, floor), Math.hypot(s.vx, s.vz), s.y, s.vy, floor);
+    }
+
+    /** The same for a jump not begun: the ground gives the push of its last step and the leap of a sprint. */
+    static boolean canReach(World world, Physics.State start, BlockPos goal, double floor, boolean sprint) {
+        float friction = world.friction(start.x, start.y, start.z);
+        double speed = Math.hypot(start.vx, start.vz) + (sprint ? Physics.SPRINT_JUMP_BOOST : 0)
+                + Physics.groundSpeed(sprint) * Physics.groundPush(friction);
+        double vy = Physics.JUMP * world.jumpFactor(start.x, start.y, start.z);
+        return glides(toStand(start, goal, floor) - speed, speed * friction * Physics.AIR_FRICTION, start.y + vy,
+                (vy - Physics.GRAVITY) * Physics.DRAG_Y, floor);
+    }
+
+    /** From the body to the nearest place it would stand on the goal at, over the ground. */
+    private static double toStand(Physics.State s, BlockPos goal, double floor) {
+        double support = support(goal, floor);
+        return Math.hypot(Math.max(0, Math.abs(goal.getX() + 0.5 - s.x) - support), Math.max(0, Math.abs(goal.getZ() + 0.5 - s.z) - support));
+    }
+
+    private static boolean glides(double left, double speed, double y, double vy, double floor) {
+        return glide(left, speed, y, vy, floor) > 0;
+    }
+
+    /** Ticks of flight straight ahead with all the push there is in the air until it is down at the floor there, 0 when it falls short. */
+    private static int glide(double left, double speed, double y, double vy, double floor) {
+        for (int tick = 1; tick <= MAX_FLIGHT && (vy >= 0 || y >= floor - ROUNDING); tick++) {
+            speed += Physics.airSpeed(true);
+            left -= speed;
+            y += vy;
+            if (left <= ROUNDING && vy < 0 && y <= floor + ROUNDING) {
+                return tick;
+            }
+            speed *= Physics.AIR_FRICTION;
+            vy = (vy - Physics.GRAVITY) * Physics.DRAG_Y;
+        }
+        return 0;
+    }
+
+    /** The model takes sines from a table: a bound must not cut finer than it does. */
+    private static final double ROUNDING = 0.01;
+
     private static int flight(World world, Physics.State start, BlockPos goal, double floor, boolean sprint) {
+        if (!canReach(world, start, goal, floor, sprint)) {
+            return 0;
+        }
         Physics.State s = start.copy();
         Physics.step(s, launch(s, goal, sprint), world);
         if (s.onGround || s.vy <= 0 || !world.safeInFlight(s)) {
@@ -114,17 +167,22 @@ record Jump(Input first, int ticks) {
                 }
                 return 0;
             }
-            if (s.y < floor && s.vy < 0) {
+            if (!canReach(s, goal, floor)) {
                 return 0;
             }
         }
         return 0;
     }
 
-    static boolean landed(Physics.State s, BlockPos goal, double floor) {
+    /** How far from the goal's middle, along either axis, the body still stands on it. */
+    private static double support(BlockPos goal, double floor) {
         // A fence post has a quarter-block core. Ignore connecting arms for safety.
         double halfSupport = floor == goal.getY() + 0.5 ? POST_HALF_WIDTH : 0.5;
-        double reach = halfSupport + Physics.HALF_WIDTH - LANDING_MARGIN;
+        return halfSupport + Physics.HALF_WIDTH - LANDING_MARGIN;
+    }
+
+    static boolean landed(Physics.State s, BlockPos goal, double floor) {
+        double reach = support(goal, floor);
         return s.onGround && Math.abs(s.y - floor) < 0.01
                 && Math.abs(goal.getX() + 0.5 - s.x) < reach && Math.abs(goal.getZ() + 0.5 - s.z) < reach;
     }
@@ -148,7 +206,7 @@ record Jump(Input first, int ticks) {
         return Math.hypot(goal.getX() + 0.5 - s.x, goal.getZ() + 0.5 - s.z);
     }
 
-    private static Input launch(Physics.State s, BlockPos goal, boolean sprint) {
+    static Input launch(Physics.State s, BlockPos goal, boolean sprint) {
         float yaw = yaw(s, goal);
         return (sprint ? Input.sprint(yaw) : Input.walk(yaw)).jumping();
     }

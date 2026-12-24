@@ -117,6 +117,11 @@ public final class Physics {
         return sprinting ? SPRINT_SPEED : WALK_SPEED;
     }
 
+    /** How much of a step's push the ground passes on: all of it on most blocks, less on ice. */
+    static float groundPush(float friction) {
+        return 0.21600002F / (friction * friction * friction);
+    }
+
     public static float airSpeed(boolean sprinting) {
         return sprinting ? AIR_SPRINT_SPEED : AIR_SPEED;
     }
@@ -141,7 +146,7 @@ public final class Physics {
         }
         float friction = terrain.friction(s.x, s.y, s.z);
         float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
-        float speed = s.onGround ? groundSpeed(sprinting) * (0.21600002F / (friction * friction * friction)) : airSpeed(sprinting);
+        float speed = s.onGround ? groundSpeed(sprinting) * groundPush(friction) : airSpeed(sprinting);
         push(s, in, speed);
         if (terrain.ladder(s.x, s.y, s.z)) {
             s.vx = Mth.clamp(s.vx, -CLIMB_LIMIT, CLIMB_LIMIT);
