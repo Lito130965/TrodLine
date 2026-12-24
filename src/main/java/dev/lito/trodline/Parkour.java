@@ -24,6 +24,11 @@ final class Parkour {
     // Outside a quarter-block post but still over the supporting block with room to brake.
     private static final double SIDE = 0.58;
     private static final double CORNER_OFFSET = 0.45;
+    /** Beside the wall's corner, from the takeoff cell's middle: as far out as the body still finds ground, clear of the wall. */
+    private static final double CORNER_OUT = 0.9;
+    private static final double CORNER_CLEAR = 0.15;
+    private static final int MAX_CORNER_RUN = 6;
+    private static final int MAX_CORNER_FLIGHT = 24;
     // Stand on the 3/16 wide top of a ladder without pushing into the wall.
     private static final double LIP = 0.17;
     private static final double TOLERANCE = 0.04;
@@ -136,9 +141,16 @@ final class Parkour {
         }
     }
 
+    static void corner(World w, BlockPos at, BlockPos to, List<Planner.Step> moves) {
+        add(w, at, to, Planner.Kind.CORNER, moves);
+    }
+
     static Parkour plan(World w, Physics.State s, BlockPos at, BlockPos to, Planner.Kind kind) {
         if (!s.onGround || !w.loaded(to)) {
             return null;
+        }
+        if (kind == Planner.Kind.CORNER) {
+            return quickestCorner(w, s, at, to);
         }
         if (kind == Planner.Kind.CLIMB) {
             Direction face = wall(w, to.below());
@@ -165,8 +177,69 @@ final class Parkour {
         return null;
     }
 
+    /** The shortest run that gets round, at the pace that comes to stand sooner on the far side. */
+    private static Parkour quickestCorner(World w, Physics.State s, BlockPos at, BlockPos to) {
+        double rise = w.floor(to) - s.y;
+        if (rise > Jump.MAX_RISE || -rise > Planner.MOST_FALL - 1) {
+            return null;
+        }
+        Vec3 from = Vec3.atBottomCenterOf(at);
+        Vec3 along = new Vec3(to.getX() - at.getX(), 0, 0);
+        Vec3 across = new Vec3(0, 0, to.getZ() - at.getZ());
+        // The open side is the one with room for the body; the wall stands on the other.
+        BlockPos side = at.offset(to.getX() - at.getX(), 0, 0);
+        boolean open = w.open(side.getX(), side.getY(), side.getZ()) && w.open(side.getX(), side.getY() + 1, side.getZ());
+        Vec3 out = open ? along : across;
+        Vec3 in = open ? across : along;
+        Vec3 clear = from.add(out.scale(CORNER_OUT)).add(in.scale(CORNER_CLEAR));
+        Parkour best = null;
+        // The shortest run first: every tick of a longer one is a tick more.
+        for (int run = 0; run <= MAX_CORNER_RUN && best == null; run++) {
+            for (boolean sprint : new boolean[]{false, true}) {
+                Parkour route = new Parkour(w, s);
+                if (route.round(clear, from, out, to, run, sprint) && (best == null || route.keys.size() < best.keys.size())) {
+                    best = route;
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean round(Vec3 clear, Vec3 from, Vec3 out, BlockPos to, int run, boolean sprint) {
+        double floor = world.floor(to);
+        for (int tick = 0; tick < run; tick++) {
+            if (!press(Input.walk(toward(clear, 0))) || !body.onGround) {
+                return false;
+            }
+        }
+        if (!press((sprint ? Input.sprint(toward(clear, 0)) : Input.walk(toward(clear, 0))).jumping()) || body.onGround) {
+            return false;
+        }
+        double highest = body.y;
+        for (int tick = 0; tick < MAX_CORNER_FLIGHT && !body.onGround; tick++) {
+            boolean past = position(body).subtract(from).dot(out) >= 0.5 + Physics.HALF_WIDTH;
+            if (!press(past ? Jump.steer(body, to) : Input.walk(toward(clear, 1)))) {
+                return false;
+            }
+            highest = Math.max(highest, body.y);
+            if (body.y < floor && body.vy < 0) {
+                return false;
+            }
+        }
+        if (!Jump.landed(body, to, floor) || highest - floor > Planner.MOST_FALL) {
+            return false;
+        }
+        for (int tick = 0; tick < MAX_SETTLE_TICKS && !Jump.stopped(body, to); tick++) {
+            if (!press(Jump.brake(body, to)) || !Jump.landed(body, to, floor)) {
+                return false;
+            }
+        }
+        return Jump.stopped(body, to);
+    }
+
     Input next(Physics.State actual) {
         if (position(actual).distanceTo(path.get(index)) > TOLERANCE) {
+            TrodLine.LOGGER.info("[nav] after {} of {} keys it is at {}, foreseen {}", index, keys.size(), actual, path.get(index));
             return Navigator.Drive.MISSED;
         }
         if (index == keys.size()) {

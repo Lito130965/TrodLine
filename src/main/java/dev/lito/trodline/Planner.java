@@ -25,7 +25,9 @@ public final class Planner {
         /** Climbing out of water onto the bank. */
         EXIT,
         /** Keep the order stable: roads persist move ordinals. */
-        SIDESTEP, CLIMB
+        SIDESTEP, CLIMB,
+        /** A hop round the corner of a wall onto the next cell across it: a spiral staircase about its column. */
+        CORNER
     }
 
     /** One move: to this standing cell, by this kind, in about this many ticks. */
@@ -335,7 +337,14 @@ public final class Planner {
             Direction a = around[i];
             Direction b = around[(i + 1) % 4];
             BlockPos next = at.relative(a).relative(b);
-            if (!world.loaded(next) || !open(at.relative(a), 0, 1) || !open(at.relative(b), 0, 1)) {
+            if (!world.loaded(next)) {
+                continue;
+            }
+            if (!open(at.relative(a), 0, 1) || !open(at.relative(b), 0, 1)) {
+                if (allowGaps) {
+                    cornerHop(at, a, b, moves);
+                    cornerHop(at, b, a, moves);
+                }
                 continue;
             }
             if (world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP) {
@@ -464,6 +473,22 @@ public final class Planner {
                     tryJump(at, right, moves);
                 }
             }
+        }
+    }
+
+    /** One side of the corner is a wall and the other is air: past the wall by the open side. With ground there it walks. */
+    private void cornerHop(BlockPos at, Direction open, Direction wall, List<Step> moves) {
+        BlockPos beside = at.relative(open);
+        if (!open(beside, 0, 1) || open(at.relative(wall), 0, 1)) {
+            return;
+        }
+        BlockPos ground = landing(at, beside);
+        if (ground != null && Math.abs(world.floor(ground) - world.floor(at)) <= Physics.STEP) {
+            return;
+        }
+        BlockPos land = landing(at, beside.relative(wall));
+        if (land != null) {
+            Parkour.corner(world, at, land, moves);
         }
     }
 

@@ -5,7 +5,7 @@ import net.minecraft.core.BlockPos;
 /** A short run and a jump, verified from the actual position and momentum before committing. */
 record Jump(Input first, int ticks) {
     private static final double POST_HALF_WIDTH = 0.125;
-    private static final double MAX_RISE = 1.26;
+    static final double MAX_RISE = 1.26;
     private static final double LANDING_MARGIN = 0.08;
     private static final int MAX_BACKUP = 5;
     private static final double LONG_JUMP = 3.7;

@@ -485,7 +485,7 @@ public final class Navigator {
                     }
                     return Input.walk(yaw).jumping();
                 }
-                case SIDESTEP, CLIMB -> {
+                case SIDESTEP, CLIMB, CORNER -> {
                     if (maneuver == null) {
                         maneuver = Parkour.plan(terrain, s, BlockPos.containing(seg.from()), BlockPos.containing(seg.to()), seg.kind());
                     }
