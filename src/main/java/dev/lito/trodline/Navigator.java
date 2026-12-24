@@ -111,6 +111,7 @@ public final class Navigator {
         private Route outbound;
         private boolean roadsOnly;
         private String failure;
+        private boolean checkedRooms;
 
         public Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, boolean needsReturn) {
             this(world, from, target, roads, allowGaps, needsReturn ? from : null);
@@ -166,6 +167,16 @@ public final class Navigator {
         private Start advance(Planner.Budget budget) {
             if (!world.standable(target) && !(allowGaps && world.fenceTop(target))) {
                 return new Start(null, new Outcome(false, target.toShortString() + " is not a place to stand (it needs ground under it and room for a body)"));
+            }
+            if (!checkedRooms) {
+                checkedRooms = true;
+                if (destinations.size() == 1 && world.enclosed(target, from)) {
+                    destinations.clear();
+                }
+                if (destinations.isEmpty()) {
+                    return new Start(null, new Outcome(false, "no way found to " + target.toShortString() + " (enclosed)"));
+                }
+                target = destinations.getFirst();
             }
             while (true) {
                 Planner.Plan plan = search.advance(budget);

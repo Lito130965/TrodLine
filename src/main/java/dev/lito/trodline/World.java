@@ -266,6 +266,33 @@ public final class World implements Physics.Terrain {
         return level.getFluidState(pos).is(FluidTags.WATER);
     }
 
+    /** Prove small closed rooms unreachable without exploring the island. Partial shapes and
+     * unloaded blocks count as possible exits. Running out of probe space means "unknown". */
+    boolean enclosed(BlockPos goal, BlockPos start) {
+        final int probeLimit = 48;
+        var seen = new java.util.HashSet<BlockPos>();
+        var queue = new java.util.ArrayDeque<BlockPos>();
+        queue.add(goal);
+        seen.add(goal);
+        while (!queue.isEmpty()) {
+            BlockPos at = queue.removeFirst();
+            if (at.equals(start) || start.distSqr(at) <= 1 || seen.size() > probeLimit) {
+                return false;
+            }
+            for (var side : net.minecraft.core.Direction.values()) {
+                BlockPos next = at.relative(side);
+                if (!loaded(next)) {
+                    return false;
+                }
+                if (!seen.contains(next) && !level.getBlockState(next).isCollisionShapeFullBlock(level, next)) {
+                    queue.add(next);
+                    seen.add(next);
+                }
+            }
+        }
+        return true;
+    }
+
     public boolean loaded(BlockPos pos) {
         return level.isLoaded(pos);
     }
