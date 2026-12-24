@@ -5,6 +5,7 @@ import dev.lito.trodline.Input;
 import dev.lito.trodline.KeysMoveControl;
 import dev.lito.trodline.Navigator;
 import dev.lito.trodline.Physics;
+import dev.lito.trodline.Roads;
 import dev.lito.trodline.World;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -34,6 +35,10 @@ final class TestBody extends PathfinderMob implements Body {
     /** The type only lends its attributes: nothing of a zombie is in it. */
     TestBody(ServerLevel level, Vec3 at) {
         super(EntityType.ZOMBIE, level);
+        // The zombie's own box is higher, and lasts until it is asked for anew.
+        refreshDimensions();
+        // Else a mob leaps in water at every jump instead of floating up as a player.
+        getNavigation().setCanFloat(true);
         setPersistenceRequired();
         moveControl = new KeysMoveControl(this, () -> keys);
         moveTo(at.x, at.y, at.z, -90F, 0F);
@@ -41,8 +46,14 @@ final class TestBody extends PathfinderMob implements Body {
     }
 
     void walkTo(BlockPos target) {
+        walkTo(target, null, true);
+    }
+
+    void walkTo(BlockPos target, Roads roads, boolean allowGaps) {
         World world = new World(level());
-        asked = new Navigator.Request(world, World.bodyCell(world, getX(), getY(), getZ()), target, null, true, false);
+        asked = new Navigator.Request(world, World.bodyCell(world, getX(), getY(), getZ()), target, roads, allowGaps, false);
+        way = null;
+        outcome = null;
     }
 
     @Override

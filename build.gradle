@@ -25,6 +25,8 @@ neoForge {
             type = "gameTestServer"
             jvmArguments.addAll '-Xmx1536M'
             systemProperty 'neoforge.enabledGameTestNamespaces', 'trodline'
+            // A folder with the blocks of a real place and routes over it (see CourseTests)
+            systemProperty 'trodline.course', project.findProperty('course') ?: ''
             logLevel = org.slf4j.event.Level.DEBUG
         }
     }
