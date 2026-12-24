@@ -1,4 +1,4 @@
-package dev.aiassist.nav;
+package dev.lito.liwalk;
 
 import java.util.List;
 
@@ -12,7 +12,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 /**
  * The game's own movement of a player's body, tick by tick, worked out ahead: the same numbers and the same order as
  * the game (LivingEntity.aiStep and travel, Entity.move), so a run, a jump or a fall can be foreseen to the hundredth
- * of a block before the avatar tries it. Climbing uses the ladder at the feet, as in vanilla.
+ * of a block before the body tries it. Climbing uses the ladder at the feet, as in vanilla.
  */
 public final class Physics {
     /** A player's body. */

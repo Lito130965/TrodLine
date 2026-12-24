@@ -1,14 +1,12 @@
-package dev.aiassist.nav;
+package dev.lito.liwalk;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import dev.aiassist.avatar.AvatarEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.DoorBlock;
@@ -52,11 +50,11 @@ final class Passages {
         return changes.isEmpty() ? world : new World(world.level(), changes);
     }
 
-    boolean enter(AvatarEntity avatar, BlockPos cell) {
-        if (!cell.closerToCenterThan(avatar.position(), REACH)) {
+    boolean enter(Body body, BlockPos cell) {
+        if (!cell.closerToCenterThan(body.entity().position(), REACH)) {
             return true;
         }
-        Level level = avatar.level();
+        Level level = body.entity().level();
         for (int dy = 0; dy <= 1; dy++) {
             BlockPos pos = cell.above(dy);
             BlockState state = level.getBlockState(pos);
@@ -66,7 +64,7 @@ final class Passages {
             if (state.getBlock() instanceof DoorBlock && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) {
                 pos = pos.below();
             }
-            if (!use(avatar, pos, true)) {
+            if (!use(body, pos, true)) {
                 return false;
             }
             opened.put(pos, level.getBlockState(pos));
@@ -74,23 +72,23 @@ final class Passages {
         return true;
     }
 
-    void closeBehind(AvatarEntity avatar, boolean done) {
+    void closeBehind(Body body, boolean done) {
         opened.entrySet().removeIf(entry -> {
             BlockPos pos = entry.getKey();
-            if (avatar.level().getBlockState(pos) != entry.getValue()) {
+            if (body.entity().level().getBlockState(pos) != entry.getValue()) {
                 return true;
             }
             AABB doorway = new AABB(pos).inflate(0, 1, 0);
-            if (doorway.intersects(avatar.getBoundingBox())) {
+            if (doorway.intersects(body.entity().getBoundingBox())) {
                 return false;
             }
             if (!done && !crossed.contains(pos)) {
                 return false;
             }
-            return use(avatar, pos, false);
+            return use(body, pos, false);
         });
         for (BlockPos pos : opened.keySet()) {
-            if (new AABB(pos).inflate(0, 1, 0).intersects(avatar.getBoundingBox())) {
+            if (new AABB(pos).inflate(0, 1, 0).intersects(body.entity().getBoundingBox())) {
                 crossed.add(pos);
             }
         }
@@ -98,20 +96,19 @@ final class Passages {
 
     private final java.util.Set<BlockPos> crossed = new java.util.HashSet<>();
 
-    private static boolean use(AvatarEntity avatar, BlockPos pos, boolean open) {
-        Level level = avatar.level();
+    private static boolean use(Body body, BlockPos pos, boolean open) {
+        Level level = body.entity().level();
         BlockState state = level.getBlockState(pos);
-        if (!pos.closerToCenterThan(avatar.position(), REACH)) {
+        if (!pos.closerToCenterThan(body.entity().position(), REACH)) {
             return false;
         }
         // Aim at the panel, not at empty space in the middle of an open door.
-        var player = avatar.hands();
-        player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        LivingEntity eyes = body.entity();
         for (AABB box : state.getShape(level, pos).toAabbs()) {
             Vec3 aim = box.move(pos).getCenter();
-            var hit = level.clip(new ClipContext(player.getEyePosition(), aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            var hit = level.clip(new ClipContext(eyes.getEyePosition(), aim, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, eyes));
             if (hit.getBlockPos().equals(pos) || state.getBlock() instanceof DoorBlock && hit.getBlockPos().equals(pos.above())) {
-                player.gameMode.useItemOn(player, level, ItemStack.EMPTY, InteractionHand.MAIN_HAND, hit);
+                body.press(hit);
                 BlockState after = level.getBlockState(pos);
                 return after.is(state.getBlock()) && after.getValue(BlockStateProperties.OPEN) == open;
             }

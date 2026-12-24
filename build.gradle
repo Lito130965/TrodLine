@@ -1,0 +1,66 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev'
+}
+
+version = walk_version
+group = 'dev.lito'
+
+base {
+    archivesName = 'liwalk'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        // The only run here: another client() would start beside the assistant's at ./gradlew runClient
+        gameTestServer {
+            type = "gameTestServer"
+            jvmArguments.addAll '-Xmx1536M'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'liwalk'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        liwalk {
+            sourceSet(sourceSets.main)
+            // The game tests: in the runs, never in the jar
+            sourceSet(sourceSets.test)
+        }
+    }
+    addModdingDependenciesTo(sourceSets.test)
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [
+            minecraft_version_range: minecraft_version_range,
+            neo_version_range      : neo_version_range,
+            loader_version_range   : loader_version_range,
+            mod_license            : mod_license,
+            walk_version           : walk_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// Two game servers at once are too much for one machine: this one waits for the assistant's
+tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+    mustRunAfter ':runGameTestServer'
+}

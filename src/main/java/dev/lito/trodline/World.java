@@ -1,4 +1,4 @@
-package dev.aiassist.nav;
+package dev.lito.liwalk;
 
 import java.util.Map;
 

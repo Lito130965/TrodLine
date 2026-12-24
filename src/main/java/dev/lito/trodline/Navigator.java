@@ -1,18 +1,17 @@
-package dev.aiassist.nav;
+package dev.lito.liwalk;
 
 import java.util.ArrayList;
 import java.util.List;
 
-import dev.aiassist.avatar.AvatarEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Takes the avatar from where it stands to a cell by the planner's way, with a player's keys: the way cut into
+ * Takes a body from where it stands to a cell by the planner's way, with a player's keys: the way cut into
  * simple segments (a straight run, a step up, a drop, a jump), each begun by checking the body is where it was meant
  * to be, put right when it is a little off, and given up on with a reason when it is far off or takes too long, after
- * looking for a new way twice. The reason goes back to the AI, which decides what to do.
+ * looking for a new way twice. The reason goes back to whoever asked for the way, who decides what to do.
  */
 public final class Navigator {
     /** One piece of the way done with the same keys: a straight run, or a single step up, drop or jump. */
@@ -145,7 +144,7 @@ public final class Navigator {
             failure = null;
         }
 
-        public static final boolean PROFILE = Boolean.getBoolean("aiassist.profileNav");
+        public static final boolean PROFILE = Boolean.getBoolean("liwalk.profile");
 
         /** Null while planning. The caller holds position until a route or a refusal is ready. */
         public Start tick() {
@@ -158,7 +157,7 @@ public final class Navigator {
             Planner.Budget budget = new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK);
             Start result = advance(budget);
             long elapsed = System.nanoTime() - started;
-            dev.aiassist.AiAssist.LOGGER.info("[slice] tick={} wall={} cpu={} node={} done={} return={}",
+            LiWalk.LOGGER.info("[slice] tick={} wall={} cpu={} node={} done={} return={}",
                     world.level().getGameTime(), elapsed, cpu.getCurrentThreadCpuTime() - before,
                     budget.longestNode, result != null, outbound != null);
             return result;
@@ -195,7 +194,7 @@ public final class Navigator {
                         BlockPos at = i == 0 ? start : steps.get(i - 1).to();
                         Planner.Step step = steps.get(i);
                         failure = step.kind() + " from " + at.toShortString() + " to " + step.to().toShortString();
-                        dev.aiassist.AiAssist.LOGGER.info("[nav] rejected {} in simulation", failure);
+                        LiWalk.LOGGER.info("[nav] rejected {} in simulation", failure);
                         if (planner.reject(at, step) && best == null) {
                             search = planner.new Search(start, goals, roadsOnly);
                             continue;
@@ -287,12 +286,12 @@ public final class Navigator {
     }
 
     /** A body already inside a hollow block can jump out even though the cell is never a destination. */
-    public static Navigator jumpOut(World world, AvatarEntity avatar, BlockPos goal) {
-        BlockPos from = avatar.blockPosition();
-        if (!avatar.onGround() || world.top(from.getX(), from.getY(), from.getZ()) <= 0) {
+    public static Navigator jumpOut(World world, Body body, BlockPos goal) {
+        BlockPos from = body.entity().blockPosition();
+        if (!body.entity().onGround() || world.top(from.getX(), from.getY(), from.getZ()) <= 0) {
             return null;
         }
-        Jump jump = Jump.find(world, state(avatar), goal);
+        Jump jump = Jump.find(world, state(body), goal);
         if (jump == null || !jump.first().jump()) {
             return null;
         }
@@ -341,69 +340,69 @@ public final class Navigator {
     }
 
     /** One tick of the way: null while under way, else how it ended. */
-    public Outcome tick(AvatarEntity avatar) {
+    public Outcome tick(Body body) {
         total++;
-        passages.closeBehind(avatar, false);
-        if (avatar.getY() < world.level().getMinBuildHeight() + 1) {
-            return end(avatar, new Outcome(false, "fell out of the world"));
+        passages.closeBehind(body, false);
+        if (body.entity().getY() < world.level().getMinBuildHeight() + 1) {
+            return end(body, new Outcome(false, "fell out of the world"));
         }
         if (pending != null) {
-            return resume(avatar);
+            return resume(body);
         }
         if (index >= segments.size()) {
-            return arrived(avatar);
+            return arrived(body);
         }
-        return advance(avatar);
+        return advance(body);
     }
 
-    private Outcome advance(AvatarEntity avatar) {
+    private Outcome advance(Body body) {
         Segment seg = segments.get(index);
         if (ticks == 0) {
             drive = new Drive();
-            boolean wet = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT || avatar.isInWater();
-            boolean near = horizontal(avatar.position(), seg.from()) <= START_SLACK;
-            if (!near || Math.abs(avatar.getY() - seg.from().y) > (wet ? WET_SLACK : 0.6)) {
+            boolean wet = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT || body.entity().isInWater();
+            boolean near = horizontal(body.entity().position(), seg.from()) <= START_SLACK;
+            if (!near || Math.abs(body.entity().getY() - seg.from().y) > (wet ? WET_SLACK : 0.6)) {
                 // Still in the air from the move before (a climb out, a hop): let it come down before judging.
-                if (near && !avatar.onGround() && !avatar.isInWater() && settling < MOST_SETTLING) {
+                if (near && !body.entity().onGround() && !body.entity().isInWater() && settling < MOST_SETTLING) {
                     settling++;
-                    avatar.drive(Input.still(avatar.getYRot()));
+                    body.drive(Input.still(body.entity().getYRot()));
                     return null;
                 }
-                return replan(avatar, "it was at " + fmt(avatar.position()) + ", not at the segment's start " + fmt(seg.from()), false);
+                return replan(body, "it was at " + fmt(body.entity().position()) + ", not at the segment's start " + fmt(seg.from()), false);
             }
             settling = 0;
         }
-        if (!supportAhead(avatar, seg)) {
-            return replan(avatar, "ground changed ahead on the way to " + fmt(seg.to()), false);
+        if (!supportAhead(body, seg)) {
+            return replan(body, "ground changed ahead on the way to " + fmt(seg.to()), false);
         }
         ticks++;
         double expected = Math.max(seg.ticks(), foreseenEach[index]);
         if (ticks > limit(expected)) {
-            return replan(avatar, seg.kind().name().toLowerCase() + " to " + fmt(seg.to()) + " took over " + (ticks - 1) + " ticks (foreseen "
+            return replan(body, seg.kind().name().toLowerCase() + " to " + fmt(seg.to()) + " took over " + (ticks - 1) + " ticks (foreseen "
                     + Math.round(expected) + ")", true);
         }
-        Input keys = drive.keys(seg, following(segments, index), state(avatar), avatar.isInWater(), world);
+        Input keys = drive.keys(seg, following(segments, index), state(body), body.entity().isInWater(), world);
         if (keys == Drive.CONTINUE) {
             // The landing tick belongs to the next takeoff. Do not repeat the last air input.
             ticks--;
-            next(avatar);
-            return advance(avatar);
+            next(body);
+            return advance(body);
         }
         if (keys == Drive.DONE) {
-            if (avatar.keys() != null && avatar.keys().jump()) {
-                avatar.drive(Input.still(avatar.getYRot()));
+            if (body.keys() != null && body.keys().jump()) {
+                body.drive(Input.still(body.entity().getYRot()));
             }
-            return next(avatar);
+            return next(body);
         }
         if (keys == Drive.MISSED) {
-            return replan(avatar, "unsafe jump to " + fmt(seg.to()) + " from " + fmt(avatar.position()), true);
+            return replan(body, "unsafe jump to " + fmt(seg.to()) + " from " + fmt(body.entity().position()), true);
         }
-        avatar.drive(keys);
+        body.drive(keys);
         return null;
     }
 
     /** A straight run can cover many blocks. Check the next footholds while there is still room to brake. */
-    private boolean supportAhead(AvatarEntity avatar, Segment seg) {
+    private boolean supportAhead(Body body, Segment seg) {
         if (seg.kind() == Planner.Kind.SWIM) {
             return world.swimmable(steps.get(seg.last()).to());
         }
@@ -413,7 +412,7 @@ public final class Navigator {
         if (seg.kind() != Planner.Kind.WALK && seg.kind() != Planner.Kind.DIAGONAL) {
             return true;
         }
-        Vec3 position = avatar.position();
+        Vec3 position = body.entity().position();
         double progress = position.subtract(seg.from()).dot(seg.to().subtract(seg.from()))
                 / seg.to().distanceToSqr(seg.from());
         int count = seg.last() - seg.first() + 1;
@@ -421,7 +420,7 @@ public final class Navigator {
         for (int step = first; step <= Math.min(first + 1, seg.last()); step++) {
             BlockPos cell = steps.get(step).to();
             if (!world.loaded(cell) || !world.standable(cell)
-                    && (seg.kind() != Planner.Kind.WALK || !world.doorway(cell) || !passages.enter(avatar, cell))) {
+                    && (seg.kind() != Planner.Kind.WALK || !world.doorway(cell) || !passages.enter(body, cell))) {
                 return false;
             }
         }
@@ -437,7 +436,7 @@ public final class Navigator {
     }
 
     /**
-     * The keys for one tick of a segment, worked out from the body's state alone, so the avatar is driven and its
+     * The keys for one tick of a segment, worked out from the body's state alone, so a body is driven and its
      * time foreseen by the same hands.
      */
     static final class Drive {
@@ -542,7 +541,7 @@ public final class Navigator {
     }
 
     /**
-     * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the avatar
+     * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the body
      * including acceleration, turns and current while crossing water. Each segment's foreseen ticks go into the array. A failure identifies the obstructed move.
      */
     private static Forecast forecast(World world, List<Segment> segments, double[] each) {
@@ -609,7 +608,7 @@ public final class Navigator {
         return Physics.State.standing(at.x, world.canLand(cell) ? world.floor(cell) : at.y, at.z);
     }
 
-    private Outcome next(AvatarEntity avatar) {
+    private Outcome next(Body body) {
         Segment done = segments.get(index);
         went.add(done.kind().name().toLowerCase() + " " + ticks + "/" + Math.round(foreseenEach[index]));
         for (int i = done.first(); i <= done.last(); i++) {
@@ -618,16 +617,16 @@ public final class Navigator {
         }
         index++;
         ticks = 0;
-        return index >= segments.size() ? arrived(avatar) : null;
+        return index >= segments.size() ? arrived(body) : null;
     }
 
-    private Outcome arrived(AvatarEntity avatar) {
+    private Outcome arrived(Body body) {
         if (roads != null && walked.size() == stepsFrom(origin)) {
             roads.remember(world.level(), origin, walked);
         }
-        dev.aiassist.AiAssist.LOGGER.info("[nav] arrived in {} ticks (foreseen {}), {} new ways; segments taken/foreseen: {}", total,
+        LiWalk.LOGGER.info("[nav] arrived in {} ticks (foreseen {}), {} new ways; segments taken/foreseen: {}", total,
                 Math.round(foreseen), replans, went);
-        return end(avatar, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
+        return end(body, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
                 + Math.round(foreseen) + ")" + (fromRoad > 0 ? "; " + fromRoad + " of its moves by a known road" : "")
                 + (replans > 0 ? "; found a new way " + replans + (replans == 1 ? " time" : " times") + " midway" : "")));
     }
@@ -649,9 +648,9 @@ public final class Navigator {
      * itself failed (it took too long, a jump came down wrong), the move it was making when it failed is left out of
      * every way looked for a while, so the new way goes round it.
      */
-    private Outcome replan(AvatarEntity avatar, String why, boolean moveFailed) {
-        avatar.drive(new Input(0, 0, avatar.getYRot(), false, false, true));
-        dev.aiassist.AiAssist.LOGGER.info("[nav] {} after {} ticks; segments taken/foreseen so far: {}", why, total, went);
+    private Outcome replan(Body body, String why, boolean moveFailed) {
+        body.drive(new Input(0, 0, body.entity().getYRot(), false, false, true));
+        LiWalk.LOGGER.info("[nav] {} after {} ticks; segments taken/foreseen so far: {}", why, total, went);
         if (index < segments.size()) {
             Segment failed = segments.get(index);
             for (int i = failed.first(); i <= failed.last(); i++) {
@@ -661,7 +660,7 @@ public final class Navigator {
                 int worst = failed.first();
                 double nearest = Double.MAX_VALUE;
                 for (int i = failed.first(); i <= failed.last(); i++) {
-                    double d = horizontal(avatar.position(), Vec3.atBottomCenterOf(stepFrom(i)));
+                    double d = horizontal(body.entity().position(), Vec3.atBottomCenterOf(stepFrom(i)));
                     if (d < nearest) {
                         nearest = d;
                         worst = i;
@@ -670,27 +669,27 @@ public final class Navigator {
                 Planner.Failed.add(world.level(), stepFrom(worst), steps.get(worst).to());
             }
         }
-        BlockPos here = World.bodyCell(world, avatar.getX(), avatar.getY(), avatar.getZ());
-        if (replans < MOST_REPLANS && (avatar.onGround() && world.canLand(here) || world.swimmable(here))) {
+        BlockPos here = World.bodyCell(world, body.entity().getX(), body.entity().getY(), body.entity().getZ());
+        if (replans < MOST_REPLANS && (body.entity().onGround() && world.canLand(here) || world.swimmable(here))) {
             replans++;
             pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
-            return resume(avatar);
+            return resume(body);
         }
-        return end(avatar, new Outcome(false, why + "; stopped at " + here.toShortString()));
+        return end(body, new Outcome(false, why + "; stopped at " + here.toShortString()));
     }
 
-    private Outcome resume(AvatarEntity avatar) {
+    private Outcome resume(Body body) {
         Start replacement = pending.tick();
         if (replacement == null) {
             return null;
         }
         pending = null;
         if (replacement.refused() != null) {
-            return end(avatar, replacement.refused());
+            return end(body, replacement.refused());
         }
         Navigator next = replacement.navigator();
         follow(next.origin, next.route);
-        return segments.isEmpty() ? arrived(avatar) : null;
+        return segments.isEmpty() ? arrived(body) : null;
     }
 
     /** The cell a move of the way starts from. */
@@ -698,9 +697,9 @@ public final class Navigator {
         return step == 0 ? routeStart : steps.get(step - 1).to();
     }
 
-    private Outcome end(AvatarEntity avatar, Outcome outcome) {
-        passages.closeBehind(avatar, true);
-        avatar.drive(null);
+    private Outcome end(Body body, Outcome outcome) {
+        passages.closeBehind(body, true);
+        body.drive(null);
         return outcome;
     }
 
@@ -727,9 +726,9 @@ public final class Navigator {
         return World.cellOf(s.x, s.y, s.z).getY() == Mth.floor(seg.to().y + 0.01);
     }
 
-    private static Physics.State state(AvatarEntity avatar) {
-        Physics.State s = new Physics.State(avatar.getX(), avatar.getY(), avatar.getZ(), avatar.onGround());
-        Vec3 v = avatar.getDeltaMovement();
+    private static Physics.State state(Body body) {
+        Physics.State s = new Physics.State(body.entity().getX(), body.entity().getY(), body.entity().getZ(), body.entity().onGround());
+        Vec3 v = body.entity().getDeltaMovement();
         s.vx = v.x;
         s.vy = v.y;
         s.vz = v.z;

@@ -1,8 +1,8 @@
-package dev.aiassist.nav;
+package dev.lito.liwalk;
 
 /**
- * What a player's hands do in one tick: the keys held and where it faces. The movement engine drives the avatar
- * by these alone, as a player plays, so that what the physics model foresees is what the avatar does.
+ * What a player's hands do in one tick: the keys held and where it faces. The movement engine drives a body
+ * by these alone, as a player plays, so that what the physics model foresees is what the body does.
  *
  * @param forward 1 forward, -1 back, 0 neither
  * @param strafe  1 left, -1 right, 0 neither

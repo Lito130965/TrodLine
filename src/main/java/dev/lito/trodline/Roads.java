@@ -1,4 +1,4 @@
-package dev.aiassist.nav;
+package dev.lito.liwalk;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,11 +19,10 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.saveddata.SavedData;
 
 /**
- * Directed moves the avatar has completed, kept as roads in the world and indexed by junction in memory.
+ * Directed moves a body has completed, kept as roads in the world and indexed by junction in memory.
  * The planner checks current terrain before using a move and accounts for previous failures in its cost.
  */
 public final class Roads extends SavedData {
-    private static final String KEY = "aiassist_roads";
     private static final int MOST = 200;
     /** Roads shorter than this are not worth keeping. */
     private static final int SHORTEST = 4;
@@ -104,8 +103,11 @@ public final class Roads extends SavedData {
 
     private static final SavedData.Factory<Roads> FACTORY = new SavedData.Factory<>(Roads::new, Roads::load, null);
 
-    public static Roads of(ServerLevel level) {
-        return level.getServer().overworld().getDataStorage().computeIfAbsent(FACTORY, KEY);
+    /**
+     * The roads kept in the world under a name of the caller's own: what one kind of body trusts, another need not.
+     */
+    public static Roads of(ServerLevel level, String name) {
+        return level.getServer().overworld().getDataStorage().computeIfAbsent(FACTORY, name);
     }
 
     /** What the blocks a move passes through are: the box from its start to its end, from the ground to over the head. */

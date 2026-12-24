@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="${loader_version_range}"
+license="${mod_license}"
+
+[[mods]]
+modId="liwalk"
+version="${walk_version}"
+displayName="LiWalk"
+description='''
+Finds a way and walks it with a player's keys: jumps, ladders, water, doors. A library for other mods.
+'''
+
+[[dependencies.liwalk]]
+    modId="neoforge"
+    type="required"
+    versionRange="${neo_version_range}"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.liwalk]]
+    modId="minecraft"
+    type="required"
+    versionRange="${minecraft_version_range}"
+    ordering="NONE"
+    side="BOTH"
