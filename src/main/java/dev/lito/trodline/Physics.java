@@ -12,7 +12,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 /**
  * The game's own movement of a player's body, tick by tick, worked out ahead: the same numbers and the same order as
  * the game (LivingEntity.aiStep and travel, Entity.move), so a run, a jump or a fall can be foreseen to the hundredth
- * of a block before the avatar tries it. Climbing uses the ladder at the feet, as in vanilla. Water uses separate estimates.
+ * of a block before the avatar tries it. Climbing uses the ladder at the feet, as in vanilla.
  */
 public final class Physics {
     /** A player's body. */
@@ -182,6 +182,43 @@ public final class Physics {
         s.vx *= drag;
         s.vz *= drag;
         s.vy = (s.vy - GRAVITY) * DRAG_Y;
+    }
+
+    record Water(double depth, Vec3 flow) {}
+    private static final double CURRENT_PUSH = 0.014;
+    private static final double FLOAT_UP = 0.04;
+    private static final double WATER_DRAG = 0.8;
+    private static final double BANK_BOOST = 0.3;
+    private static final double SHALLOW = 0.4;
+
+    /** LivingEntity.travel in water with the jump key held to rise. Keep inertia across
+     * the waterline instead of resetting the body at each cell. */
+    static void swim(State s, Input in, Water water, World world) {
+        Vec3 push = water.flow.scale(CURRENT_PUSH);
+        s.vx += push.x;
+        s.vy += push.y;
+        s.vz += push.z;
+        if (in.jump()) {
+            if (s.onGround && water.depth <= SHALLOW) {
+                s.vy = JUMP;
+            } else {
+                s.vy += FLOAT_UP;
+            }
+        }
+        float angle = in.yaw() * (float) (Math.PI / 180);
+        s.vx -= Mth.sin(angle) * AIR_SPEED * INPUT_SCALE * in.forward();
+        s.vz += Mth.cos(angle) * AIR_SPEED * INPUT_SCALE * in.forward();
+        double y = s.y;
+        move(s, world, false);
+        s.vx *= WATER_DRAG;
+        s.vz *= WATER_DRAG;
+        s.vy = s.vy * WATER_DRAG - GRAVITY / 16;
+        if (s.horizontalCollision) {
+            AABB over = box(s.x + s.vx, y + STEP + s.vy, s.z + s.vz);
+            if (world.level().noCollision(over) && !world.level().containsAnyLiquid(over)) {
+                s.vy = BANK_BOOST;
+            }
+        }
     }
 
     /** The body goes as far as the blocks let it, up a step on the ground, and then the block slows it. */

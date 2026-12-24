@@ -246,7 +246,7 @@ public final class Planner {
 
     /**
      * Ticks to swim one block, as measured: 9 on still water in tests, 12 on average on the island's ponds (4 to 34 as the
-     * body bobs and the water flows). The model has no water.
+     * body bobs and the water flows). These search estimates are checked against the current in the route forecast.
      */
     static final double SWIM_BLOCK = 12;
     /**

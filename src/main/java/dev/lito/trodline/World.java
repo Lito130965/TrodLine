@@ -4,6 +4,7 @@ import java.util.Map;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
@@ -228,9 +229,68 @@ public final class World implements Physics.Terrain {
 
     /** A cell a body can swim in: water at the feet, nothing solid. */
     public boolean swimmable(BlockPos feet) {
-        BlockPos pos = feet;
-        return level.getFluidState(pos).is(FluidTags.WATER) && level.getBlockState(pos).getCollisionShape(level, pos).isEmpty()
-                && open(feet.getX(), feet.getY() + 1, feet.getZ()) | level.getFluidState(feet.above()).is(FluidTags.WATER);
+        return water(feet) && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
+                && open(feet.getX(), feet.getY() + 1, feet.getZ()) && safeCurrent(feet);
+    }
+
+    /** Follow the downstream branches as far as a water source can spread. A waterfall or
+     * a missing bank is unsafe even if the crossing itself is only one cell wide. */
+    private boolean safeCurrent(BlockPos feet) {
+        final int spread = 8;
+        var queue = new java.util.ArrayDeque<BlockPos>();
+        var seen = new java.util.HashSet<BlockPos>();
+        queue.add(feet);
+        while (!queue.isEmpty()) {
+            BlockPos pos = queue.removeFirst();
+            if (!seen.add(pos)) {
+                continue;
+            }
+            var fluid = level.getFluidState(pos);
+            Vec3 flow = fluid.getFlow(level, pos);
+            // The top of a waterfall may itself have zero horizontal flow. Check the column below it.
+            var below = level.getFluidState(pos.below());
+            var falling = net.minecraft.world.level.material.FlowingFluid.FALLING;
+            if (flow.y < 0 || fluid.getOptionalValue(falling).orElse(false)
+                    || !fluid.isSource() && (below.getOptionalValue(falling).orElse(false)
+                    || below.isEmpty() && level.getBlockState(pos.below()).getCollisionShape(level, pos.below()).isEmpty())) {
+                return false;
+            }
+            for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                if (flow.x * side.getStepX() + flow.z * side.getStepZ() <= 0) {
+                    continue;
+                }
+                BlockPos next = pos.relative(side);
+                if (!loaded(next) || feet.distManhattan(next) > spread) {
+                    return false;
+                }
+                if (water(next)) {
+                    queue.add(next);
+                } else if (level.getBlockState(next).getCollisionShape(level, next).isEmpty()
+                        && top(next.getX(), next.getY() - 1, next.getZ()) == 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Water touching the body, including a current touching only one side of it. */
+    Physics.Water immersion(Physics.State s) {
+        AABB box = Physics.box(s.x, s.y, s.z).deflate(0.001);
+        double depth = 0;
+        Vec3 flow = Vec3.ZERO;
+        for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(box.minX, box.minY, box.minZ),
+                BlockPos.containing(box.maxX, box.maxY, box.maxZ))) {
+            var fluid = level.getFluidState(pos);
+            if (fluid.is(FluidTags.WATER)) {
+                double amount = pos.getY() + fluid.getHeight(level, pos) - box.minY;
+                if (amount > 0) {
+                    depth = Math.max(depth, amount);
+                    flow = flow.add(fluid.getFlow(level, pos));
+                }
+            }
+        }
+        return depth == 0 ? null : new Physics.Water(depth, flow.normalize());
     }
 
     /** The cell the body is in: the water cell it swims in, or the cell it stands in. */

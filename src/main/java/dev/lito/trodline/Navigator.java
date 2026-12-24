@@ -401,7 +401,10 @@ public final class Navigator {
 
     /** A straight run can cover many blocks. Check the next footholds while there is still room to brake. */
     private boolean supportAhead(AvatarEntity avatar, Segment seg) {
-        if (seg.kind() == Planner.Kind.DESCEND) {
+        if (seg.kind() == Planner.Kind.SWIM) {
+            return world.swimmable(steps.get(seg.last()).to());
+        }
+        if (seg.kind() == Planner.Kind.DESCEND || seg.kind() == Planner.Kind.EXIT) {
             return world.standable(steps.get(seg.last()).to());
         }
         if (seg.kind() != Planner.Kind.WALK && seg.kind() != Planner.Kind.DIAGONAL) {
@@ -529,8 +532,7 @@ public final class Navigator {
 
     /**
      * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the avatar
-     * (its speeding up, slowing down and turning between segments included); the model has no water, so a swim or a
-     * climb out counts its measured ticks. Each segment's foreseen ticks go into the array. A failure identifies the obstructed move.
+     * including acceleration, turns and current while crossing water. Each segment's foreseen ticks go into the array. A failure identifies the obstructed move.
      */
     private static Forecast forecast(World world, List<Segment> segments, double[] each) {
         if (segments.isEmpty()) {
@@ -550,21 +552,14 @@ public final class Navigator {
             Segment seg = segments.get(index);
             if (ticks == 0) {
                 drive = new Drive();
-                if (seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT) {
-                    int t = (int) Math.round(seg.ticks());
-                    each[index] = t;
-                    total += t - 1;
-                    s = standing(world, seg.to());
-                    held = Input.still(0);
-                    index++;
-                    continue;
-                }
             }
             ticks++;
             if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
                 return blocked(seg, s);
             }
-            Input keys = drive.keys(seg, following(segments, index), s, false, world);
+            boolean crossing = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT;
+            Physics.Water water = crossing ? world.immersion(s) : null;
+            Input keys = drive.keys(seg, following(segments, index), s, water != null, world);
             if (keys == Drive.MISSED) {
                 return blocked(seg, s);
             }
@@ -584,7 +579,11 @@ public final class Navigator {
             } else {
                 held = keys;
             }
-            Physics.step(s, held, world);
+            if (water != null) {
+                Physics.swim(s, held, water, world);
+            } else {
+                Physics.step(s, held, world);
+            }
         }
     }
 
