@@ -522,8 +522,7 @@ public final class Navigator {
             return true;
         }
         Vec3 position = body.entity().position();
-        double progress = position.subtract(seg.from()).dot(seg.to().subtract(seg.from()))
-                / seg.to().distanceToSqr(seg.from());
+        double progress = progress(position, seg);
         int count = seg.last() - seg.first() + 1;
         int first = seg.first() + Mth.clamp(Mth.floor(progress * count), 0, count - 1);
         for (int step = first; step <= Math.min(first + 1, seg.last()); step++) {
@@ -534,6 +533,12 @@ public final class Navigator {
             }
         }
         return true;
+    }
+
+    /** The share of a segment behind the body, on the ground plan: a run up a staircase climbs unevenly. */
+    private static double progress(Vec3 position, Segment seg) {
+        Vec3 along = seg.to().subtract(seg.from()).multiply(1, 0, 1);
+        return along.lengthSqr() == 0 ? 0 : position.subtract(seg.from()).dot(along) / along.lengthSqr();
     }
 
     private static Segment following(List<Segment> segments, int index) {
@@ -642,10 +647,8 @@ public final class Navigator {
 
     /** A long straight segment can fail at any of its individual steps. */
     private static Forecast blocked(Segment seg, Physics.State body) {
-        Vec3 offset = new Vec3(body.x, body.y, body.z).subtract(seg.from());
-        Vec3 along = seg.to().subtract(seg.from());
         int count = seg.last() - seg.first() + 1;
-        int passed = Mth.floor(count * offset.dot(along) / along.lengthSqr() + 0.5);
+        int passed = Mth.floor(count * progress(new Vec3(body.x, body.y, body.z), seg) + 0.5);
         return new Forecast(0, seg.first() + Mth.clamp(passed, 0, count - 1));
     }
 

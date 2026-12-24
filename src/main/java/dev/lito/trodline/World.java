@@ -87,6 +87,11 @@ public final class World implements Physics.Terrain {
         return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
     }
 
+    /** A whole cube, with no lower part a body could step up by. */
+    boolean full(BlockPos pos) {
+        return level.getBlockState(pos).isCollisionShapeFullBlock(level, pos);
+    }
+
     /** Room for a body part: no collision and no lava or fire to burn in. */
     public boolean open(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);

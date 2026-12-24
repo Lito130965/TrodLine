@@ -367,6 +367,10 @@ public final class Planner {
                 if (rise <= Physics.STEP && rise >= -Physics.STEP) {
                     moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK * slowdown));
                 } else if (rise > Physics.STEP) {
+                    if (!world.full(land.below()) && walksUp(at, land)) {
+                        moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK * slowdown));
+                    }
+                    // Offered beside the walk: a turn on a stair may hold at a standstill only.
                     double ticks = jumpTicks(at, land);
                     if (ticks > 0) {
                         moves.add(new Step(land, Kind.ASCEND, ticks));
@@ -569,6 +573,31 @@ public final class Planner {
             }
         }
     }
+
+    /** Most ticks one block of a walk upwards may take in the model, from a standstill. */
+    private static final int WALK_UP_TICKS = 12;
+
+    /**
+     * Whether a block's own steps carry a walking body a whole block up without a jump, as a stair's two halves do
+     * from its low side. Tried in the model, so a stair's back or side, which stops the body, stays a jump.
+     */
+    private boolean walksUp(BlockPos at, BlockPos land) {
+        double floor = world.floor(land);
+        Input ahead = Input.sprint(yaw(land.getX() - at.getX(), land.getZ() - at.getZ()));
+        Physics.State s = Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5);
+        for (int tick = 0; tick < WALK_UP_TICKS; tick++) {
+            Physics.step(s, ahead, world);
+            if (!s.onGround || s.horizontalCollision || !world.safeInFlight(s)) {
+                return false;
+            }
+            if (Mth.floor(s.x) == land.getX() && Mth.floor(s.z) == land.getZ() && Math.abs(s.y - floor) < LEVEL_WITH) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final double LEVEL_WITH = 0.01;
 
     private double jumpTicks(BlockPos at, BlockPos land) {
         Physics.State start = Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5);
