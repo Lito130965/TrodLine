@@ -108,6 +108,7 @@ public final class Navigator {
         private Route best;
         private Route outbound;
         private boolean roadsOnly;
+        private String failure;
 
         public Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, boolean needsReturn) {
             this(world, from, target, roads, allowGaps, needsReturn ? from : null);
@@ -128,6 +129,7 @@ public final class Navigator {
             search = planner.new Search(start, end, false);
             roadsOnly = false;
             best = null;
+            failure = null;
         }
 
         public static final boolean PROFILE = Boolean.getBoolean("aiassist.profileNav");
@@ -161,9 +163,25 @@ public final class Navigator {
                 BlockPos start = outbound == null ? from : target;
                 BlockPos end = outbound == null ? target : returnTo;
                 if (plan.complete()) {
-                    Route candidate = simulate(world, start, plan.steps(), planner);
-                    if (candidate != null && (best == null || candidate.cost() <= best.cost())) {
-                        best = candidate;
+                    List<Planner.Step> steps = plan.steps();
+                    List<Segment> segments = segments(start, steps);
+                    double[] times = new double[segments.size()];
+                    Forecast forecast = forecast(Passages.forecast(world, steps), segments, times);
+                    if (forecast.failed() >= 0) {
+                        int i = forecast.failed();
+                        BlockPos at = i == 0 ? start : steps.get(i - 1).to();
+                        Planner.Step step = steps.get(i);
+                        failure = step.kind() + " from " + at.toShortString() + " to " + step.to().toShortString();
+                        dev.aiassist.AiAssist.LOGGER.info("[nav] rejected {} in simulation", failure);
+                        if (planner.reject(at, step) && best == null) {
+                            search = planner.new Search(start, end, roadsOnly);
+                            continue;
+                        }
+                    } else {
+                        Route candidate = route(start, steps, planner, segments, times, forecast.ticks());
+                        if (best == null || candidate.cost() <= best.cost()) {
+                            best = candidate;
+                        }
                     }
                     // Compare a continuous chain of known roads with the unrestricted route.
                     if (!roadsOnly && roads != null && roads.graph(world.level()).leaves(start)
@@ -175,7 +193,7 @@ public final class Navigator {
                 }
                 if (best == null) {
                     String nearest = plan.steps().isEmpty() ? "" : "; the nearest it can get is " + plan.steps().getLast().to().toShortString();
-                    String reason = plan.complete() || roadsOnly ? "could not safely simulate the way to " + end.toShortString()
+                    String reason = failure != null ? "could not safely simulate the way to " + end.toShortString() + " at " + failure
                             : "no way found to " + end.toShortString() + nearest;
                     if (outbound != null) {
                         reason = "no safe return from " + target.toShortString() + ": " + reason;
@@ -192,13 +210,8 @@ public final class Navigator {
         }
     }
 
-    private static Route simulate(World world, BlockPos from, List<Planner.Step> steps, Planner planner) {
-        List<Segment> segments = segments(from, steps);
-        double[] times = new double[segments.size()];
-        int ticks = forecast(Passages.forecast(world, steps), segments, times);
-        if (ticks < 0) {
-            return null;
-        }
+    private static Route route(BlockPos from, List<Planner.Step> steps, Planner planner, List<Segment> segments,
+            double[] times, int ticks) {
         List<Roads.Piece> pieces = new ArrayList<>(steps.size());
         double cost = ticks;
         BlockPos at = from;
@@ -465,15 +478,25 @@ public final class Navigator {
         }
     }
 
+    private record Forecast(int ticks, int failed) {}
+
+    /** A long straight segment can fail at any of its individual steps. */
+    private static Forecast blocked(Segment seg, Physics.State body) {
+        Vec3 offset = new Vec3(body.x, body.y, body.z).subtract(seg.from());
+        Vec3 along = seg.to().subtract(seg.from());
+        int count = seg.last() - seg.first() + 1;
+        int passed = Mth.floor(count * offset.dot(along) / along.lengthSqr() + 0.5);
+        return new Forecast(0, seg.first() + Mth.clamp(passed, 0, count - 1));
+    }
+
     /**
      * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the avatar
      * (its speeding up, slowing down and turning between segments included); the model has no water, so a swim or a
-     * climb out counts its measured ticks. Each segment's foreseen ticks go into the array. -1 when the model does not
-     * get through (the route is rejected).
+     * climb out counts its measured ticks. Each segment's foreseen ticks go into the array. A failure identifies the obstructed move.
      */
-    static int forecast(World world, List<Segment> segments, double[] each) {
+    private static Forecast forecast(World world, List<Segment> segments, double[] each) {
         if (segments.isEmpty()) {
-            return 0;
+            return new Forecast(0, -1);
         }
         Physics.State s = standing(world, segments.get(0).from());
         Input held = Input.still(0);
@@ -484,7 +507,7 @@ public final class Navigator {
         while (true) {
             total++;
             if (index >= segments.size()) {
-                return total;
+                return new Forecast(total, -1);
             }
             Segment seg = segments.get(index);
             if (ticks == 0) {
@@ -501,11 +524,11 @@ public final class Navigator {
             }
             ticks++;
             if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
-                return -1;
+                return blocked(seg, s);
             }
             Input keys = drive.keys(seg, following(segments, index), s, false, world);
             if (keys == Drive.MISSED) {
-                return -1;
+                return blocked(seg, s);
             }
             if (keys == Drive.CONTINUE) {
                 each[index++] = ticks - 1;
@@ -518,7 +541,7 @@ public final class Navigator {
                 index++;
                 ticks = 0;
                 if (index >= segments.size()) {
-                    return total;
+                    return new Forecast(total, -1);
                 }
             } else {
                 held = keys;

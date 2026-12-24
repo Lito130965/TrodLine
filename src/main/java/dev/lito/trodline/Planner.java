@@ -56,6 +56,13 @@ public final class Planner {
     private final Roads.Graph roads;
     private final Map<BlockPos, List<Step>> neighbors = new HashMap<>();
     private int remaining = MOST_SEARCHED;
+    private record Edge(BlockPos from, BlockPos to, Kind kind) {}
+    private final java.util.Set<Edge> rejected = new java.util.HashSet<>();
+
+    /** A failed forecast belongs to this plan only. A real failed walk has its own, longer memory. */
+    boolean reject(BlockPos from, Step step) {
+        return rejected.add(new Edge(from, step.to(), step.kind())) && remaining > 0;
+    }
 
     public Planner(World world) {
         this(world, true, null);
@@ -178,7 +185,8 @@ public final class Planner {
                 }
                 long started = Navigator.Request.PROFILE ? System.nanoTime() : 0;
                 for (Step step : neighbors.computeIfAbsent(node.pos, Planner.this::moves)) {
-                    if (Failed.has(world.level(), node.pos, step.to())) {
+                    if (Failed.has(world.level(), node.pos, step.to())
+                            || !rejected.isEmpty() && rejected.contains(new Edge(node.pos, step.to(), step.kind()))) {
                         continue;
                     }
                     Roads.Piece piece = known(node.pos, step);
