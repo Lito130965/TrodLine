@@ -45,6 +45,19 @@ record Jump(Input first, int ticks) {
         return null;
     }
 
+    /** Real takeoffs can start off centre after a turn or a push. Try one supported
+     * correction at a time, then solve the arc again with the new position and velocity. */
+    static Input align(World world, Physics.State start, BlockPos from) {
+        if (!world.canLand(from) || distance(start, from) < LANDING_MARGIN && Math.hypot(start.vx, start.vz) < STOP_SPEED) {
+            return null;
+        }
+        Physics.State next = start.copy();
+        Input correction = distance(start, from) < LANDING_MARGIN
+                ? new Input(0, 0, yaw(start, from), false, false, true) : Input.creep(yaw(start, from));
+        Physics.step(next, correction, world);
+        return landed(next, from, world.floor(from)) && world.safeInFlight(next) ? correction : null;
+    }
+
     private static Jump approach(World world, Physics.State start, BlockPos goal, double floor) {
         Physics.State run = start.copy();
         for (int delay = 0; delay <= MAX_RUN; delay++) {

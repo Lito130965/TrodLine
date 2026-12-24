@@ -390,6 +390,9 @@ public final class Navigator {
             return advance(avatar);
         }
         if (keys == Drive.DONE) {
+            if (avatar.keys() != null && avatar.keys().jump()) {
+                avatar.drive(Input.still(avatar.getYRot()));
+            }
             return next(avatar);
         }
         if (keys == Drive.MISSED) {
@@ -444,6 +447,8 @@ public final class Navigator {
         /** A jump came down off its cell. */
         static final Input MISSED = Input.still(0);
         private boolean leftGround;
+        private int aligning;
+        private static final int ALIGN_TICKS = 14;
         private Parkour maneuver;
 
         Input keys(Segment seg, Segment following, Physics.State s, boolean wet, World terrain) {
@@ -490,7 +495,9 @@ public final class Navigator {
                 case JUMP, ASCEND -> {
                     BlockPos goal = BlockPos.containing(seg.to());
                     if (!s.onGround) {
-                        return leftGround ? Jump.steer(s, goal) : MISSED;
+                        // An earlier hop can still be in flight at +0.42, inside START_SLACK.
+                        // A takeoff we have not issued cannot have missed its landing yet.
+                        return leftGround ? Jump.steer(s, goal) : Input.still(yaw);
                     }
                     if (leftGround) {
                         if (!terrain.canLand(goal) || !Jump.landed(s, goal, terrain.floor(goal))) {
@@ -509,7 +516,11 @@ public final class Navigator {
                     }
                     Jump jump = Jump.find(terrain, s, goal);
                     if (jump == null) {
-                        return MISSED;
+                        if (++aligning > ALIGN_TICKS) {
+                            return MISSED;
+                        }
+                        Input correction = Jump.align(terrain, s, BlockPos.containing(seg.from()));
+                        return correction != null ? correction : MISSED;
                     }
                     leftGround = jump.first().jump();
                     return jump.first();
@@ -570,6 +581,9 @@ public final class Navigator {
                 continue;
             }
             if (keys == Drive.DONE) {
+                if (held.jump()) {
+                    held = Input.still(held.yaw());
+                }
                 each[index] = ticks;
                 index++;
                 ticks = 0;
