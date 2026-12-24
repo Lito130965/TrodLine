@@ -47,6 +47,8 @@ public final class CourseTests {
     private static final int DEEPEST_FALL = 40;
     private static final int SETTLE = 12;
     private static final int PAUSE = 2;
+    /** Standing against a block is no overlap. */
+    private static final double TOUCH = 1.0E-3;
     private static final int LONGEST = 20_000;
     private static final int PLANNED = 5;
     /** A search this long is measured once: over a whole island it takes seconds. */
@@ -165,6 +167,9 @@ public final class CourseTests {
         int[] index = {0};
         int[] tick = {0};
         double[] planned = {0};
+        // What it lost before it was told to go is not the walk's doing.
+        float[] health = {0};
+        boolean[] inside = {false};
         TestBody[] body = {null};
         List<Entity> furniture = new ArrayList<>();
         helper.onEachTick(() -> {
@@ -185,9 +190,12 @@ public final class CourseTests {
                 planned[0] = plan(level, route);
                 furniture.addAll(furnish(level));
                 body[0] = new TestBody(level, route.start);
+                // Laid from another hour than the route: the body is hurt and pushed about before its first step.
+                inside[0] = level.getBlockCollisions(body[0], body[0].getBoundingBox().deflate(TOUCH)).iterator().hasNext();
                 return;
             }
             if (now == PAUSE + SETTLE) {
+                health[0] = body[0].getHealth();
                 body[0].walkTo(route.to);
             }
             Navigator.Outcome end = body[0].outcome;
@@ -197,10 +205,11 @@ public final class CourseTests {
             if (end == null && now < LONGEST) {
                 return;
             }
-            boolean ok = end != null && end.ok() && standsAt(level, body[0]).equals(route.to) && body[0].getHealth() == body[0].getMaxHealth()
+            boolean ok = end != null && end.ok() && standsAt(level, body[0]).equals(route.to) && body[0].getHealth() >= health[0]
                     && body[0].keys() == null;
             TrodLine.LOGGER.info(String.format(Locale.ROOT, "[course] %s/%s %s plan %.1f ms, %d hp: %s", folder.getFileName(), route.name, ok ? "PASSED" : "refused",
-                    planned[0], Math.round(body[0].getHealth()), end == null ? "still walking" : end.message()));
+                    planned[0], Math.round(body[0].getHealth()), (end == null ? "still walking" : end.message())
+                    + (inside[0] ? "; it began inside a block of the place" : "")));
             if (ok != route.passable) {
                 wrong.add(route.name);
             }
