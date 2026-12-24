@@ -31,6 +31,10 @@ public final class KeysMoveControl extends MoveControl {
         boolean sprinting = in.sprinting();
         mob.setSprinting(sprinting);
         mob.setShiftKeyDown(in.sneak());
+        // A player's own tick does this for a player.
+        if (in.sneak() && mob.isPassenger()) {
+            mob.stopRiding();
+        }
         // A mob's setSpeed also sets its forward key; the keys are set after it.
         mob.setSpeed(Physics.groundSpeed(sprinting));
         float scale = in.sneak() ? Physics.SNEAK_SCALE : 1F;

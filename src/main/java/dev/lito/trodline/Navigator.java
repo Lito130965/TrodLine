@@ -33,6 +33,8 @@ public final class Navigator {
     private static final double SLOW = 2.0;
     private static final int GRACE = 30;
     private static final int MOST_REPLANS = 2;
+    /** Boats and carts it gets out of on one way before it owns up that they keep taking it in. */
+    private static final int MOST_SEATS = 5;
 
     private final Passages passages = new Passages();
     private final World world;
@@ -346,6 +348,19 @@ public final class Navigator {
         if (body.entity().getY() < world.level().getMinBuildHeight() + 1) {
             return end(body, new Outcome(false, "fell out of the world"));
         }
+        if (body.entity().isPassenger()) {
+            return leaveSeat(body);
+        }
+        if (seat != null) {
+            // Put down beside the seat, not where the way was to go on: the rest of it is looked for from here.
+            seat = null;
+            pending = null;
+            landing = MOST_LANDING;
+            carried = true;
+        }
+        if (landing > 0) {
+            return lookAgain(body);
+        }
         if (pending != null) {
             return resume(body);
         }
@@ -353,6 +368,23 @@ public final class Navigator {
             return arrived(body);
         }
         return advance(body);
+    }
+
+    private Seat seat;
+    private int seats;
+
+    private Outcome leaveSeat(Body body) {
+        String what = body.entity().getVehicle().getType().getDescriptionId();
+        if (seat == null) {
+            TrodLine.LOGGER.info("[nav] taken in by {} at {} after {} ticks", what, fmt(body.entity().position()), total);
+            seat = new Seat(world);
+            if (++seats > MOST_SEATS) {
+                return end(body, new Outcome(false, "it is taken in again and again by " + what + " at " + body.entity().blockPosition().toShortString()));
+            }
+        }
+        Vec3 ahead = index < segments.size() ? segments.get(index).to() : Vec3.atBottomCenterOf(target);
+        return seat.leave(body, ahead) ? null
+                : end(body, new Outcome(false, what + " at " + body.entity().blockPosition().toShortString() + " does not let it out"));
     }
 
     private Outcome advance(Body body) {
@@ -627,7 +659,7 @@ public final class Navigator {
 
     /** Whether every move from the start was gone (no new way was looked for midway): only then is it a road. */
     private int stepsFrom(BlockPos start) {
-        return replans == 0 ? steps.size() : -1;
+        return replans == 0 && !carried ? steps.size() : -1;
     }
 
     private void trust(int step, boolean ok) {
@@ -663,13 +695,39 @@ public final class Navigator {
                 Planner.Failed.add(world.level(), stepFrom(worst), steps.get(worst).to());
             }
         }
-        BlockPos here = World.bodyCell(world, body.entity().getX(), body.entity().getY(), body.entity().getZ());
-        if (replans < MOST_REPLANS && (body.entity().onGround() && world.canLand(here) || world.swimmable(here))) {
+        BlockPos here = here(body);
+        if (replans < MOST_REPLANS && startsFrom(body, here)) {
             replans++;
             pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
             return resume(body);
         }
         return end(body, new Outcome(false, why + "; stopped at " + here.toShortString()));
+    }
+
+    /** Ticks a body let out of a seat is given to come to a place a way can start from. */
+    private static final int MOST_LANDING = 40;
+    private int landing;
+    /** Something else has moved the body midway: what it walked is no road from the start. */
+    private boolean carried;
+
+    /** A new way for a body that something else has moved: no move of its own failed, so none is held against it. */
+    private Outcome lookAgain(Body body) {
+        BlockPos here = here(body);
+        if (startsFrom(body, here)) {
+            landing = 0;
+            pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
+            return resume(body);
+        }
+        body.drive(Input.still(body.entity().getYRot()));
+        return --landing > 0 ? null : end(body, new Outcome(false, "let out of a seat at " + here.toShortString() + " with nothing firm under it"));
+    }
+
+    private BlockPos here(Body body) {
+        return World.bodyCell(world, body.entity().getX(), body.entity().getY(), body.entity().getZ());
+    }
+
+    private boolean startsFrom(Body body, BlockPos here) {
+        return body.entity().onGround() && world.canLand(here) || world.swimmable(here);
     }
 
     private Outcome resume(Body body) {
