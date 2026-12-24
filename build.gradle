@@ -41,6 +41,14 @@ neoForge {
     addModdingDependenciesTo(sourceSets.test)
 }
 
+// Blocks laid by an earlier run stay in the saved world and change the ways and times of a place laid over them.
+var cleanTestWorld = tasks.register("cleanTestWorld", Delete) {
+    delete layout.projectDirectory.dir("run/world")
+}
+tasks.matching { it.name == "runGameTestServer" }.configureEach {
+    dependsOn cleanTestWorld
+}
+
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
     var replaceProperties = [
             minecraft_version_range: minecraft_version_range,
