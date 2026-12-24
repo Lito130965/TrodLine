@@ -99,11 +99,13 @@ public final class Navigator {
         private static final long NANOS_PER_TICK = 4_000_000;
         private final World world;
         private final BlockPos from;
-        private final BlockPos target;
+        private BlockPos target;
+        private final List<BlockPos> destinations;
+        private List<BlockPos> goals;
         private final BlockPos returnTo;
         private final Roads roads;
         private final boolean allowGaps;
-        private Planner planner;
+        private final Planner planner;
         private Planner.Search search;
         private Route best;
         private Route outbound;
@@ -115,18 +117,28 @@ public final class Navigator {
         }
 
         private Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, BlockPos returnTo) {
+            this(world, from, List.of(target), roads, allowGaps, returnTo);
+        }
+
+        public Request(World world, BlockPos from, List<BlockPos> destinations, Roads roads, boolean allowGaps, boolean needsReturn) {
+            this(world, from, destinations, roads, allowGaps, needsReturn ? from : null);
+        }
+
+        private Request(World world, BlockPos from, List<BlockPos> destinations, Roads roads, boolean allowGaps, BlockPos returnTo) {
             this.world = world;
             this.from = from;
-            this.target = target;
+            this.destinations = new ArrayList<>(destinations);
+            this.target = destinations.getFirst();
             this.returnTo = returnTo;
             this.roads = roads;
             this.allowGaps = allowGaps;
-            begin(from, target);
+            planner = new Planner(world, allowGaps, roads);
+            begin(from, this.destinations);
         }
 
-        private void begin(BlockPos start, BlockPos end) {
-            planner = new Planner(world, allowGaps, roads);
-            search = planner.new Search(start, end, false);
+        private void begin(BlockPos start, List<BlockPos> goals) {
+            this.goals = goals;
+            search = planner.new Search(start, goals, false);
             roadsOnly = false;
             best = null;
             failure = null;
@@ -174,7 +186,7 @@ public final class Navigator {
                         failure = step.kind() + " from " + at.toShortString() + " to " + step.to().toShortString();
                         dev.aiassist.AiAssist.LOGGER.info("[nav] rejected {} in simulation", failure);
                         if (planner.reject(at, step) && best == null) {
-                            search = planner.new Search(start, end, roadsOnly);
+                            search = planner.new Search(start, goals, roadsOnly);
                             continue;
                         }
                     } else {
@@ -187,7 +199,7 @@ public final class Navigator {
                     if (!roadsOnly && roads != null && roads.graph(world.level()).leaves(start)
                             && (best == null || best.pieces().contains(null))) {
                         roadsOnly = true;
-                        search = planner.new Search(start, end, true);
+                        search = planner.new Search(start, goals, true);
                         continue;
                     }
                 }
@@ -195,14 +207,25 @@ public final class Navigator {
                     String nearest = plan.steps().isEmpty() ? "" : "; the nearest it can get is " + plan.steps().getLast().to().toShortString();
                     String reason = failure != null ? "could not safely simulate the way to " + end.toShortString() + " at " + failure
                             : "no way found to " + end.toShortString() + nearest;
+                    if (outbound != null && destinations.size() > 1) {
+                        // A nearer ledge without an exit must not hide a reachable spot beside the item.
+                        destinations.remove(target);
+                        target = destinations.getFirst();
+                        outbound = null;
+                        begin(from, destinations);
+                        continue;
+                    }
                     if (outbound != null) {
                         reason = "no safe return from " + target.toShortString() + ": " + reason;
                     }
                     return new Start(null, new Outcome(false, reason));
                 }
+                if (outbound == null) {
+                    target = best.steps().isEmpty() ? from : best.steps().getLast().to();
+                }
                 if (outbound == null && returnTo != null && !target.equals(returnTo)) {
                     outbound = best;
-                    begin(target, returnTo);
+                    begin(target, List.of(returnTo));
                     continue;
                 }
                 return new Start(new Navigator(world, from, target, roads, outbound == null ? best : outbound, allowGaps, returnTo != null), null);
@@ -266,6 +289,10 @@ public final class Navigator {
         Route route = new Route(steps, java.util.Collections.singletonList(null), segments(from, steps),
                 new double[]{jump.ticks()}, jump.ticks(), jump.ticks());
         return new Navigator(world, from, goal, null, route, false, false);
+    }
+
+    public BlockPos target() {
+        return target;
     }
 
     public List<Segment> segments() {

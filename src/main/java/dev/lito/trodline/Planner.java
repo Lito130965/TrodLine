@@ -137,12 +137,12 @@ public final class Planner {
     public Plan plan(BlockPos from, BlockPos to) {
         neighbors.clear();
         remaining = MOST_SEARCHED;
-        return new Search(from, to, false).advance(Budget.unlimited());
+        return new Search(from, List.of(to), false).advance(Budget.unlimited());
     }
 
     /** A single request shares its expansion budget and collision checks across route candidates. */
     final class Search {
-        private final BlockPos to;
+        private final List<BlockPos> goals;
         private final boolean roadsOnly;
         private final Map<BlockPos, Double> best = new HashMap<>();
         private final Map<BlockPos, Step> came = new HashMap<>();
@@ -152,13 +152,21 @@ public final class Planner {
         private double nearestH;
         private int searched;
 
-        Search(BlockPos from, BlockPos to, boolean roadsOnly) {
-            this.to = to;
+        Search(BlockPos from, List<BlockPos> goals, boolean roadsOnly) {
+            this.goals = goals;
             this.roadsOnly = roadsOnly;
             best.put(from, 0.0);
-            open.add(new Node(from, 0, h(from, to)));
+            open.add(new Node(from, 0, estimate(from)));
             nearest = from;
-            nearestH = h(from, to);
+            nearestH = estimate(from);
+        }
+
+        private double estimate(BlockPos at) {
+            double distance = Double.MAX_VALUE;
+            for (BlockPos goal : goals) {
+                distance = Math.min(distance, at.distSqr(goal));
+            }
+            return Math.sqrt(distance) * HEURISTIC;
         }
 
         Plan advance(Budget budget) {
@@ -172,10 +180,10 @@ public final class Planner {
                 }
                 searched++;
                 remaining--;
-                if (node.pos.equals(to)) {
-                    return new Plan(back(to, came, parent), true, searched);
+                if (goals.contains(node.pos)) {
+                    return new Plan(back(node.pos, came, parent), true, searched);
                 }
-                double nh = h(node.pos, to);
+                double nh = estimate(node.pos);
                 if (nh < nearestH) {
                     nearestH = nh;
                     nearest = node.pos;
@@ -199,7 +207,7 @@ public final class Planner {
                         best.put(step.to(), cost);
                         came.put(step.to(), step);
                         parent.put(step.to(), node.pos);
-                        open.add(new Node(step.to(), cost, cost + h(step.to(), to)));
+                        open.add(new Node(step.to(), cost, cost + estimate(step.to())));
                     }
                 }
                 if (Navigator.Request.PROFILE) {
@@ -225,10 +233,6 @@ public final class Planner {
         int dz = after.getZ() - at.getZ();
         double length = Math.hypot(x, z) * Math.hypot(dx, dz);
         return length == 0 ? 0 : 2 * (1 - (x * dx + z * dz) / length);
-    }
-
-    private static double h(BlockPos a, BlockPos b) {
-        return Math.sqrt(a.distSqr(b)) * HEURISTIC;
     }
 
     private static List<Step> back(BlockPos end, Map<BlockPos, Step> came, Map<BlockPos, BlockPos> parent) {
