@@ -238,6 +238,22 @@ public final class Navigator {
         return start(world, from, target, null);
     }
 
+    /** A body already inside a hollow block can jump out even though the cell is never a destination. */
+    public static Navigator jumpOut(World world, AvatarEntity avatar, BlockPos goal) {
+        BlockPos from = avatar.blockPosition();
+        if (!avatar.onGround() || world.top(from.getX(), from.getY(), from.getZ()) <= 0) {
+            return null;
+        }
+        Jump jump = Jump.find(world, state(avatar), goal);
+        if (jump == null || !jump.first().jump()) {
+            return null;
+        }
+        List<Planner.Step> steps = List.of(new Planner.Step(goal, Planner.Kind.JUMP, jump.ticks()));
+        Route route = new Route(steps, java.util.Collections.singletonList(null), segments(from, steps),
+                new double[]{jump.ticks()}, jump.ticks(), jump.ticks());
+        return new Navigator(world, from, goal, null, route, false, false);
+    }
+
     public List<Segment> segments() {
         return segments;
     }

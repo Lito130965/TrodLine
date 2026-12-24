@@ -118,7 +118,13 @@ public final class World implements Physics.Terrain {
     /** A cell with only a thin layer in it (a carpet, a snow layer): a body stands in it, on the layer. */
     private boolean thin(int x, int y, int z) {
         double t = top(x, y, z);
-        return t > 0 && t <= THIN;
+        if (t <= 0 || t > THIN) {
+            return false;
+        }
+        // The bottom of a barrel fits under the feet but the rim blocks every way in.
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState state = level.getBlockState(pos);
+        return !dangerous(pos, state) && state.getCollisionShape(level, pos).max(net.minecraft.core.Direction.Axis.Y) <= THIN;
     }
 
     private static final double THIN = 0.2;
