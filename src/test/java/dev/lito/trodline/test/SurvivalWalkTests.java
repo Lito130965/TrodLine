@@ -322,4 +322,24 @@ public final class SurvivalWalkTests {
         TestBody body = Course.at(helper, 4.3, FLOOR + 1.5, 2.87);
         Course.arrives(helper, body, new BlockPos(9, ground + 1, 3), done -> { });
     }
+
+    /** An open trapdoor overhead leaves the jump a hundredth of a block, and a body never stands so exactly: it walks round. */
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = WALK_TICKS)
+    public static void doesNotPlanAJumpThatHoldsOnlyFromTheVeryMiddle(GameTestHelper helper) {
+        BlockPos end = new BlockPos(8, FLOOR + 1, 3);
+        for (int x = 4; x <= 8; x++) {
+            helper.setBlock(new BlockPos(x, FLOOR, 1), Blocks.STONE);
+        }
+        for (int z = 2; z <= 3; z++) {
+            helper.setBlock(new BlockPos(4, FLOOR, z), Blocks.STONE);
+            helper.setBlock(new BlockPos(8, FLOOR, z), Blocks.STONE);
+        }
+        for (int x = 5; x <= 7; x++) {
+            helper.setBlock(new BlockPos(x, FLOOR + 3, 3), Blocks.OAK_TRAPDOOR.defaultBlockState()
+                    .setValue(TrapDoorBlock.FACING, Direction.NORTH).setValue(TrapDoorBlock.OPEN, true));
+        }
+        TestBody body = Course.at(helper, 4.5, FLOOR + 1, 3.54);
+        Course.arrives(helper, body, end, done ->
+                helper.assertFalse(done.message().contains("new way"), "tried the jump first: " + done.message()));
+    }
 }

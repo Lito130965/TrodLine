@@ -1,7 +1,9 @@
 package dev.lito.trodline;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -91,6 +93,7 @@ public final class Navigator {
         settling = 0;
         centring = null;
         centred = false;
+        rehearsed = false;
         steps = route.steps();
         pieceOf = route.pieces();
         segments = route.segments();
@@ -421,10 +424,46 @@ public final class Navigator {
         return true;
     }
 
+    /** The search takes the body for one in the very middle of its cell, and few stand so exactly. */
+    private static final double EXACT = 0.005;
+    /** Ways looked for in vain before it goes as it is. */
+    private static final int MOST_REHEARSALS = 5;
+    private boolean rehearsed;
+    /** Moves that hold from the middle only, for as long as this way is walked. */
+    private final Map<BlockPos, List<Planner.Step>> exact = new HashMap<>();
+    /** The way to go after all if there is no other. */
+    private Route spare;
+    private BlockPos spareFrom;
+
+    /** Drives the whole way in the model once more from where the body really is; false when another is looked for. */
+    private boolean rehearse(Body body) {
+        rehearsed = true;
+        if (exact.size() >= MOST_REHEARSALS || !body.entity().onGround() || horizontal(body.entity().position(), segments.getFirst().from()) < EXACT) {
+            return true;
+        }
+        int failed = forecast(Passages.forecast(world, steps), segments, new double[segments.size()], state(body)).failed();
+        if (failed < 0) {
+            return true;
+        }
+        BlockPos at = stepFrom(failed);
+        TrodLine.LOGGER.info("[nav] {} from {} to {} does not hold from {}", steps.get(failed).kind(), at.toShortString(),
+                steps.get(failed).to().toShortString(), fmt(body.entity().position()));
+        exact.computeIfAbsent(at, k -> new ArrayList<>()).add(steps.get(failed));
+        spare = route;
+        spareFrom = routeStart;
+        pending = new Request(world, routeStart, target, roads, allowGaps, needsReturn ? origin : null);
+        exact.forEach((from, moves) -> moves.forEach(move -> pending.planner.reject(from, move)));
+        body.drive(Input.still(body.entity().getYRot()));
+        return false;
+    }
+
     private Outcome advance(Body body) {
         Segment seg = segments.get(index);
         if (ticks == 0 && centre(body, seg)) {
             return null;
+        }
+        if (index == 0 && ticks == 0 && !rehearsed && !rehearse(body)) {
+            return resume(body);
         }
         if (ticks == 0) {
             drive = new Drive();
@@ -615,10 +654,10 @@ public final class Navigator {
      * including acceleration, turns and current while crossing water. Each segment's foreseen ticks go into the array. A failure identifies the obstructed move.
      */
     private static Forecast forecast(World world, List<Segment> segments, double[] each) {
-        if (segments.isEmpty()) {
-            return new Forecast(0, -1);
-        }
-        Physics.State s = standing(world, segments.get(0).from());
+        return segments.isEmpty() ? new Forecast(0, -1) : forecast(world, segments, each, standing(world, segments.getFirst().from()));
+    }
+
+    private static Forecast forecast(World world, List<Segment> segments, double[] each, Physics.State s) {
         Input held = Input.still(0);
         Drive drive = new Drive();
         int total = 0;
@@ -754,6 +793,7 @@ public final class Navigator {
         BlockPos here = here(body);
         if (startsFrom(body, here)) {
             landing = 0;
+            spare = null;
             pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
             return resume(body);
         }
@@ -775,6 +815,13 @@ public final class Navigator {
             return null;
         }
         pending = null;
+        if (replacement.refused() != null && spare != null) {
+            follow(spareFrom, spare);
+            spare = null;
+            rehearsed = true;
+            return null;
+        }
+        spare = null;
         if (replacement.refused() != null) {
             return end(body, replacement.refused());
         }
