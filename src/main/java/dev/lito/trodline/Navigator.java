@@ -216,7 +216,7 @@ public final class Navigator {
                 if (best == null) {
                     String nearest = plan.steps().isEmpty() ? "" : "; the nearest it can get is " + plan.steps().getLast().to().toShortString();
                     String reason = failure != null ? "could not safely simulate the way to " + end.toShortString() + " at " + failure
-                            : "no way found to " + end.toShortString() + nearest;
+                            : "no way found to " + end.toShortString() + nearest + search.obstacle();
                     if (outbound != null && destinations.size() > 1) {
                         // A nearer ledge without an exit must not hide a reachable spot beside the item.
                         destinations.remove(target);

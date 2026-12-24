@@ -53,6 +53,11 @@ public final class Planner {
     /** The heuristic's ticks per block: a little under a running jump's, so it never overestimates. */
     private static final double HEURISTIC = 2.8;
 
+    /** How far past the nearest place reached the next one is looked for, to tell what is in the way. */
+    private static final int OBSTACLE_REACH = 12;
+    private static final int OBSTACLE_DOWN = 16;
+    private static final int OBSTACLE_UP = 4;
+
     private final World world;
     private final boolean allowGaps;
     private final Roads.Graph roads;
@@ -161,6 +166,52 @@ public final class Planner {
             open.add(new Node(from, 0, estimate(from)));
             nearest = from;
             nearestH = estimate(from);
+        }
+
+        /**
+         * What the search stopped at, in words, once it has ended without the goal: the next place to stand beyond the
+         * nearest one reached and what lies between, so whoever asked knows if a bridge, stairs or another goal is needed.
+         */
+        String obstacle() {
+            if (remaining <= 0) {
+                return "; the search ended at its limit of " + MOST_SEARCHED + " places";
+            }
+            // The one that makes the least detour of the way from here through it to the goal.
+            BlockPos beyond = null;
+            double shortest = Double.MAX_VALUE;
+            for (BlockPos pos : BlockPos.betweenClosed(nearest.offset(-OBSTACLE_REACH, -OBSTACLE_DOWN, -OBSTACLE_REACH),
+                    nearest.offset(OBSTACLE_REACH, OBSTACLE_UP, OBSTACLE_REACH))) {
+                double left = estimate(pos);
+                double detour = Math.sqrt(pos.distSqr(nearest)) * HEURISTIC + left;
+                if (detour < shortest && left < nearestH && world.loaded(pos) && world.standable(pos) && !best.containsKey(pos)) {
+                    beyond = pos.immutable();
+                    shortest = detour;
+                }
+            }
+            if (beyond == null) {
+                return "";
+            }
+            int gap = Math.max(Math.abs(beyond.getX() - nearest.getX()), Math.abs(beyond.getZ() - nearest.getZ())) - 1;
+            double rise = world.floor(beyond) - world.floor(nearest);
+            List<String> between = new ArrayList<>();
+            List<String> most = new ArrayList<>();
+            if (gap > 0) {
+                between.add(gap + (gap == 1 ? " block" : " blocks") + " across");
+            }
+            if (gap > MOST_GAP) {
+                most.add("jumps " + MOST_GAP + " across");
+            }
+            if (Math.abs(rise) > Physics.STEP) {
+                between.add(Math.round(Math.abs(rise)) + (rise > 0 ? " up" : " down"));
+            }
+            if (rise > Jump.MAX_RISE) {
+                most.add("jumps 1 up");
+            } else if (rise < -MOST_FALL) {
+                most.add("falls " + MOST_FALL);
+            }
+            return "; past there the next place to stand is " + beyond.toShortString()
+                    + (between.isEmpty() ? "" : ", " + String.join(" and ", between))
+                    + (most.isEmpty() ? ", and no step or jump leads to it" : ", and it " + String.join(" and ", most) + " at most");
         }
 
         private double estimate(BlockPos at) {
