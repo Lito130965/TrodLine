@@ -1,6 +1,10 @@
 package dev.aiassist.nav;
 
+import java.util.Map;
+
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -12,7 +16,14 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class World implements Physics.Terrain {
     private final Level level;
 
+    private final Map<BlockPos, BlockState> overrides;
+
     public World(Level level) {
+        this(level, Map.of());
+    }
+
+    World(Level level, Map<BlockPos, BlockState> overrides) {
+        this.overrides = overrides;
         this.level = level;
     }
 
@@ -21,8 +32,20 @@ public final class World implements Physics.Terrain {
     }
 
     @Override
-    public Iterable<net.minecraft.world.phys.shapes.VoxelShape> colliders(net.minecraft.world.phys.AABB box) {
-        return level.getBlockCollisions(null, box);
+    public Iterable<VoxelShape> colliders(AABB box) {
+        if (overrides.isEmpty() || overrides.keySet().stream().noneMatch(pos -> new AABB(pos).inflate(1).intersects(box))) {
+            return level.getBlockCollisions(null, box);
+        }
+        var shapes = new java.util.ArrayList<VoxelShape>();
+        for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(box.minX - 1, box.minY - 1, box.minZ - 1),
+                BlockPos.containing(box.maxX + 1, box.maxY + 1, box.maxZ + 1))) {
+            BlockState state = overrides.getOrDefault(pos, level.getBlockState(pos));
+            VoxelShape shape = state.getCollisionShape(level, pos);
+            if (!shape.isEmpty()) {
+                shapes.add(shape.move(pos.getX(), pos.getY(), pos.getZ()));
+            }
+        }
+        return shapes;
     }
 
     /** The block whose top a body standing here is on: half a block down, as the game looks for it. */
@@ -66,7 +89,32 @@ public final class World implements Physics.Terrain {
     public boolean open(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
         BlockState state = level.getBlockState(pos);
-        return state.getCollisionShape(level, pos).isEmpty() && !dangerous(pos, state);
+        return clear(pos, state) && !dangerous(pos, state);
+    }
+
+    private boolean clear(BlockPos pos, BlockState state) {
+        VoxelShape shape = state.getCollisionShape(level, pos);
+        if (shape.isEmpty()) {
+            return true;
+        }
+        // A shut door at the cell boundary still blocks passage to the next cell.
+        return Passages.panel(state) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
+                && shape.toAabbs().stream().noneMatch(box -> box.maxX > FOOT_FROM && box.minX < FOOT_TO
+                        && box.maxZ > FOOT_FROM && box.minZ < FOOT_TO);
+    }
+
+    /** A closed door is a possible walking step, never a landing or a teleport destination. */
+    boolean doorway(BlockPos feet) {
+        for (int dy = 0; dy <= 1; dy++) {
+            BlockPos pos = feet.above(dy);
+            BlockState state = level.getBlockState(pos);
+            if (dangerous(pos, state) || (!clear(pos, state) && !Passages.canOpen(state))) {
+                return false;
+            }
+        }
+        double below = top(feet.getX(), feet.getY() - 1, feet.getZ());
+        return below >= 0.5 && below <= 1 && !water(feet)
+                && !level.getBlockState(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK);
     }
 
     private boolean dangerous(BlockPos pos, BlockState state) {

@@ -35,6 +35,7 @@ public final class Navigator {
     private static final int GRACE = 30;
     private static final int MOST_REPLANS = 2;
 
+    private final Passages passages = new Passages();
     private final World world;
     private final BlockPos target;
     private final Roads roads;
@@ -194,7 +195,7 @@ public final class Navigator {
     private static Route simulate(World world, BlockPos from, List<Planner.Step> steps, Planner planner) {
         List<Segment> segments = segments(from, steps);
         double[] times = new double[segments.size()];
-        int ticks = forecast(world, segments, times);
+        int ticks = forecast(Passages.forecast(world, steps), segments, times);
         if (ticks < 0) {
             return null;
         }
@@ -291,6 +292,7 @@ public final class Navigator {
     /** One tick of the way: null while under way, else how it ended. */
     public Outcome tick(AvatarEntity avatar) {
         total++;
+        passages.closeBehind(avatar, false);
         if (avatar.getY() < world.level().getMinBuildHeight() + 1) {
             return end(avatar, new Outcome(false, "fell out of the world"));
         }
@@ -361,7 +363,8 @@ public final class Navigator {
         int first = seg.first() + Mth.clamp(Mth.floor(progress * count), 0, count - 1);
         for (int step = first; step <= Math.min(first + 1, seg.last()); step++) {
             BlockPos cell = steps.get(step).to();
-            if (!world.loaded(cell) || !world.standable(cell)) {
+            if (!world.loaded(cell) || !world.standable(cell)
+                    && (seg.kind() != Planner.Kind.WALK || !world.doorway(cell) || !passages.enter(avatar, cell))) {
                 return false;
             }
         }
@@ -622,6 +625,7 @@ public final class Navigator {
     }
 
     private Outcome end(AvatarEntity avatar, Outcome outcome) {
+        passages.closeBehind(avatar, true);
         avatar.drive(null);
         return outcome;
     }

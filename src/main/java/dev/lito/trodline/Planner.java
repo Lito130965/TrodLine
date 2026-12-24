@@ -279,7 +279,7 @@ public final class Planner {
         if (allowGaps) {
             Parkour.ladders(world, at, moves);
         }
-        double here = world.floor(at);
+        double here = world.standable(at) || !world.doorway(at) ? world.floor(at) : at.getY();
         double slowdown = slowdown(at, here);
         for (Direction d : Direction.Plane.HORIZONTAL) {
             BlockPos next = at.relative(d);
@@ -288,6 +288,10 @@ public final class Planner {
             }
             if (allowGaps) {
                 Parkour.fences(world, at, d, moves);
+            }
+            if (!world.standable(next) && world.doorway(next) && Math.abs(next.getY() - here) <= Physics.STEP) {
+                moves.add(new Step(next, Kind.WALK, SPRINT_BLOCK));
+                continue;
             }
             BlockPos land = landing(at, next);
             if (land != null) {
