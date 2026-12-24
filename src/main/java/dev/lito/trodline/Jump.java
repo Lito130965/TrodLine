@@ -126,6 +126,38 @@ record Jump(Input first, int ticks) {
         return 0;
     }
 
+    /**
+     * No jump from a stand to a place that much lower or higher takes less with nothing over it: the shortest run-up
+     * that lets the free arc reach that far. 0 when none does, and the model need not be asked. Ground that is not
+     * common gives other speeds, so there only the height counts.
+     */
+    static int leastTicks(World world, BlockPos from, BlockPos goal) {
+        double x = from.getX() + 0.5;
+        double z = from.getZ() + 0.5;
+        double y = world.floor(from);
+        double floor = world.floor(goal);
+        if (!inHeight(floor - y)) {
+            return 0;
+        }
+        boolean common = world.friction(x, y, z) == Physics.FRICTION;
+        double across = common ? toStand(new Physics.State(x, y, z, true), goal, floor) : 0;
+        double leap = Physics.JUMP * world.jumpFactor(x, y, z);
+        double push = Physics.groundSpeed(true) * Physics.groundPush(Physics.FRICTION);
+        double drag = Physics.FRICTION * Physics.AIR_FRICTION;
+        double speed = 0;
+        for (int delay = 0; delay <= MAX_RUN; delay++) {
+            double leaving = speed + Physics.SPRINT_JUMP_BOOST + push;
+            int ticks = glide(across - leaving, leaving * drag, y + leap, (leap - Physics.GRAVITY) * Physics.DRAG_Y, floor);
+            if (ticks > 0) {
+                return delay + 1 + ticks;
+            }
+            speed += push;
+            across -= speed;
+            speed *= drag;
+        }
+        return 0;
+    }
+
     /** The model takes sines from a table: a bound must not cut finer than it does. */
     private static final double ROUNDING = 0.01;
 

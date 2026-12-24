@@ -81,7 +81,26 @@ public final class Planner {
         this.allowGaps = allowGaps;
     }
 
-    private record Node(BlockPos pos, double cost, double estimate) {
+    /** A cell come to, or with a jump named a cell some untried jump may come to no sooner than this. */
+    private record Node(BlockPos pos, double cost, double estimate, BlockPos from, Step jump) {
+    }
+
+    /** What the jumps tried so far take, 0 for those the model refused. The others stand at the least they could take. */
+    private final Map<Edge, Double> tried = new HashMap<>();
+
+    /** How many jumps the model was asked about. */
+    int asked() {
+        return tried.size();
+    }
+
+    private boolean untried(BlockPos from, Step step) {
+        return (step.kind() == Kind.JUMP || step.kind() == Kind.ASCEND) && !tried.containsKey(new Edge(from, step.to(), step.kind()));
+    }
+
+    /** The jump as the model makes it, or null when it does not. Tried once for a plan and all the plans that follow a refusal. */
+    private Step tried(BlockPos from, Step jump) {
+        double ticks = tried.computeIfAbsent(new Edge(from, jump.to(), jump.kind()), edge -> jumpTicks(from, jump.to()));
+        return ticks > 0 ? new Step(jump.to(), jump.kind(), ticks) : null;
     }
 
     /**
@@ -143,6 +162,7 @@ public final class Planner {
 
     public Plan plan(BlockPos from, BlockPos to) {
         neighbors.clear();
+        tried.clear();
         remaining = MOST_SEARCHED;
         return new Search(from, List.of(to), false).advance(Budget.unlimited());
     }
@@ -163,7 +183,7 @@ public final class Planner {
             this.goals = goals;
             this.roadsOnly = roadsOnly;
             best.put(from, 0.0);
-            open.add(new Node(from, 0, estimate(from)));
+            open.add(new Node(from, 0, estimate(from), null, null));
             nearest = from;
             nearestH = estimate(from);
         }
@@ -228,7 +248,16 @@ public final class Planner {
                     return null;
                 }
                 Node node = open.poll();
-                if (node.cost > best.getOrDefault(node.pos, Double.MAX_VALUE)) {
+                double known = best.getOrDefault(node.pos, Double.MAX_VALUE);
+                if (node.jump != null) {
+                    // Its turn has come and nothing shorter leads there: only now is the model worth asking.
+                    Step jump = node.cost < known ? tried(node.from, node.jump) : null;
+                    if (jump != null) {
+                        come(node.from, node.cost - node.jump.ticks() * weight(node.from, jump), jump);
+                    }
+                    continue;
+                }
+                if (node.cost > known) {
                     continue;
                 }
                 searched++;
@@ -250,17 +279,23 @@ public final class Planner {
                             || !rejected.isEmpty() && rejected.contains(new Edge(node.pos, step.to(), step.kind()))) {
                         continue;
                     }
-                    Roads.Piece piece = known(node.pos, step);
-                    if (roadsOnly && (piece == null || piece.distrusted())) {
+                    if (roadsOnly) {
+                        Roads.Piece piece = known(node.pos, step);
+                        if (piece == null || piece.distrusted()) {
+                            continue;
+                        }
+                    }
+                    double before = node.cost + turn(parent.get(node.pos), node.pos, step.to());
+                    if (!untried(node.pos, step)) {
+                        Step done = step.kind() == Kind.JUMP || step.kind() == Kind.ASCEND ? tried(node.pos, step) : step;
+                        if (done != null) {
+                            come(node.pos, before, done);
+                        }
                         continue;
                     }
-                    double penalty = piece == null ? 0 : piece.penalty();
-                    double cost = node.cost + step.ticks() * (1 + penalty) + turn(parent.get(node.pos), node.pos, step.to());
-                    if (cost < best.getOrDefault(step.to(), Double.MAX_VALUE)) {
-                        best.put(step.to(), cost);
-                        came.put(step.to(), step);
-                        parent.put(step.to(), node.pos);
-                        open.add(new Node(step.to(), cost, cost + estimate(step.to())));
+                    double least = before + step.ticks() * weight(node.pos, step);
+                    if (least < best.getOrDefault(step.to(), Double.MAX_VALUE)) {
+                        open.add(new Node(step.to(), least, least + estimate(step.to()), node.pos, step));
                     }
                 }
                 if (Navigator.Request.PROFILE) {
@@ -269,6 +304,23 @@ public final class Planner {
             }
             return new Plan(back(nearest, came, parent), false, searched);
         }
+
+        /** To a cell by a move known to hold, if that is sooner than any way there before it. */
+        private void come(BlockPos from, double before, Step step) {
+            double cost = before + step.ticks() * weight(from, step);
+            if (cost < best.getOrDefault(step.to(), Double.MAX_VALUE)) {
+                best.put(step.to(), cost);
+                came.put(step.to(), step);
+                parent.put(step.to(), from);
+                open.add(new Node(step.to(), cost, cost + estimate(step.to()), null, null));
+            }
+        }
+    }
+
+    /** A known road's distrust makes its moves dearer. */
+    private double weight(BlockPos at, Step step) {
+        Roads.Piece piece = known(at, step);
+        return piece == null ? 1 : 1 + piece.penalty();
     }
 
     Roads.Piece known(BlockPos at, Step step) {
@@ -371,10 +423,7 @@ public final class Planner {
                         moves.add(new Step(land, Kind.WALK, SPRINT_BLOCK * slowdown));
                     }
                     // Offered beside the walk: a turn on a stair may hold at a standstill only.
-                    double ticks = jumpTicks(at, land);
-                    if (ticks > 0) {
-                        moves.add(new Step(land, Kind.ASCEND, ticks));
-                    }
+                    offerJump(at, land, Kind.ASCEND, moves);
                 } else if (rise >= -MOST_FALL) {
                     moves.add(new Step(land, Kind.DESCEND, SPRINT_BLOCK + fallTicks((int) Math.ceil(-rise))));
                 }
@@ -553,10 +602,7 @@ public final class Planner {
     private void tryJump(BlockPos at, BlockPos column, List<Step> moves) {
         BlockPos land = world.fenceTop(column) ? column : landing(at, column);
         if (land != null && (at.distSqr(column) <= LEVEL_REACH * LEVEL_REACH || world.floor(land) < world.floor(at))) {
-            double ticks = jumpTicks(at, land);
-            if (ticks > 0) {
-                moves.add(new Step(land, Kind.JUMP, ticks));
-            }
+            offerJump(at, land, Kind.JUMP, moves);
         }
     }
 
@@ -598,6 +644,23 @@ public final class Planner {
     }
 
     private static final double LEVEL_WITH = 0.01;
+
+    /**
+     * Adds a jump the model has not been asked about yet, at the least it could take: a free arc's time, and no less
+     * than the search counts for the distance. A ceiling cuts an arc short, so under one only the distance counts.
+     */
+    private void offerJump(BlockPos at, BlockPos land, Kind kind, List<Step> moves) {
+        int free = Jump.leastTicks(world, at, land);
+        if (free == 0) {
+            return;
+        }
+        double far = Math.sqrt(at.distSqr(land)) * HEURISTIC;
+        moves.add(new Step(land, kind, clearAbove(at) && clearAbove(land) ? Math.max(far, free) : far));
+    }
+
+    private boolean clearAbove(BlockPos feet) {
+        return world.open(feet.getX(), feet.getY() + 2, feet.getZ());
+    }
 
     private double jumpTicks(BlockPos at, BlockPos land) {
         Physics.State start = Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5);

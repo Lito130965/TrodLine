@@ -72,6 +72,43 @@ public final class JumpTests {
             }
             Physics.step(run, Input.sprint(Jump.yaw(run, goal)), world);
         }
+        Jump jump = Jump.find(world, Physics.State.standing(from.getX() + 0.5, world.floor(from), from.getZ() + 0.5), goal);
+        if (jump != null) {
+            int least = Jump.leastTicks(world, from, goal);
+            helper.assertTrue(least > 0 && least <= jump.ticks(), "to " + goal.subtract(from) + " at least " + least + ", taken " + jump.ticks());
+        }
         return held;
+    }
+
+    /** A row of posts with side posts on every stretch: the way goes straight, and the side jumps are never tried. */
+    @GameTest(template = TEMPLATE)
+    public static void onlyJumpsThatMayShortenTheWayAreTried(GameTestHelper helper) {
+        final int apart = 3;
+        final int posts = 6;
+        for (int post = 0; post < posts; post++) {
+            for (int side = -1; side <= 1; side++) {
+                helper.setBlock(START.offset(post * apart, -1, side * 2), Blocks.STONE);
+            }
+        }
+        World world = new World(helper.getLevel());
+        Planner planner = new Planner(world);
+        BlockPos from = helper.absolutePos(START);
+        BlockPos to = from.east((posts - 1) * apart);
+        Planner.Plan plan = planner.plan(from, to);
+        helper.assertTrue(plan.complete() && plan.steps().size() == posts - 1, "five jumps along the row: " + plan.steps());
+        BlockPos at = from;
+        for (Planner.Step step : plan.steps()) {
+            Jump jump = Jump.find(world, Physics.State.standing(at.getX() + 0.5, world.floor(at), at.getZ() + 0.5), step.to());
+            helper.assertTrue(jump != null && jump.ticks() == step.ticks(), "the way counts what the jump takes: " + step);
+            at = step.to();
+        }
+        int offered = 0;
+        for (int post = 0; post < posts; post++) {
+            for (int side = -1; side <= 1; side++) {
+                offered += planner.moves(from.offset(post * apart, 0, side * 2)).size();
+            }
+        }
+        helper.assertTrue(planner.asked() * 2 < offered, planner.asked() + " jumps tried of " + offered);
+        helper.succeed();
     }
 }
