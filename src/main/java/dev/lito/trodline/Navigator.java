@@ -108,6 +108,9 @@ public final class Navigator {
     public static final class Request {
         private static final int NODES_PER_TICK = 128;
         private static final long NANOS_PER_TICK = 4_000_000;
+        /** A wait of this many ticks is not seen. After it a search takes more of each tick, to end the wait sooner. */
+        private static final int UNSEEN_TICKS = 4;
+        private static final int HASTE = 2;
         private final World world;
         private final BlockPos from;
         private BlockPos target;
@@ -123,6 +126,7 @@ public final class Navigator {
         private boolean roadsOnly;
         private String failure;
         private boolean checkedRooms;
+        private int ticks;
 
         public Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, boolean needsReturn) {
             this(world, from, target, roads, allowGaps, needsReturn ? from : null);
@@ -160,13 +164,14 @@ public final class Navigator {
 
         /** Null while planning. The caller holds position until a route or a refusal is ready. */
         public Start tick() {
+            int share = ticks++ < UNSEEN_TICKS ? 1 : HASTE;
+            Planner.Budget budget = new Planner.Budget(NODES_PER_TICK * share, NANOS_PER_TICK * share);
             if (!PROFILE) {
-                return advance(new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK));
+                return advance(budget);
             }
             var cpu = java.lang.management.ManagementFactory.getThreadMXBean();
             long before = cpu.getCurrentThreadCpuTime();
             long started = System.nanoTime();
-            Planner.Budget budget = new Planner.Budget(NODES_PER_TICK, NANOS_PER_TICK);
             Start result = advance(budget);
             long elapsed = System.nanoTime() - started;
             TrodLine.LOGGER.info("[slice] tick={} wall={} cpu={} node={} done={} return={}",
