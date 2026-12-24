@@ -10,6 +10,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 
 /**
  * The blocks as the engine sees them: where a body can stand (ground under its feet, room for its 1.8 blocks over
@@ -20,13 +21,37 @@ public final class World implements Physics.Terrain {
 
     private final Map<BlockPos, BlockState> overrides;
 
+    /** The blocks looked at so far, or null to look at the level each time. */
+    private final Remembered memory;
+
     public World(Level level) {
         this(level, Map.of());
     }
 
     World(Level level, Map<BlockPos, BlockState> overrides) {
+        this(level, overrides, null);
+    }
+
+    private World(Level level, Map<BlockPos, BlockState> overrides, Remembered memory) {
         this.overrides = overrides;
         this.level = level;
+        this.memory = memory;
+    }
+
+    /**
+     * The same world for one search or forecast, which looks at each block once: hundreds of jumps are tried among the
+     * same few blocks. What changes meanwhile it does not see, so a way found is still gone over on the world anew.
+     */
+    World remembering() {
+        return overrides.isEmpty() ? new World(level, overrides, new Remembered(level)) : this;
+    }
+
+    private BlockState state(BlockPos pos) {
+        return memory == null ? level.getBlockState(pos) : memory.cell(pos).state();
+    }
+
+    private FluidState fluid(BlockPos pos) {
+        return memory == null ? level.getFluidState(pos) : memory.cell(pos).state().getFluidState();
     }
 
     public Level level() {
@@ -35,6 +60,9 @@ public final class World implements Physics.Terrain {
 
     @Override
     public Iterable<VoxelShape> colliders(AABB box) {
+        if (memory != null) {
+            return memory.colliders(box);
+        }
         if (overrides.isEmpty() || overrides.keySet().stream().noneMatch(pos -> new AABB(pos).inflate(1).intersects(box))) {
             return level.getBlockCollisions(null, box);
         }
@@ -58,44 +86,44 @@ public final class World implements Physics.Terrain {
     @Override
     public float friction(double x, double y, double z) {
         BlockPos pos = under(x, y, z);
-        return level.getBlockState(pos).getFriction(level, pos, null);
+        return state(pos).getFriction(level, pos, null);
     }
 
     @Override
     public float speedFactor(double x, double y, double z) {
-        BlockState here = level.getBlockState(BlockPos.containing(x, y, z));
+        BlockState here = state(BlockPos.containing(x, y, z));
         float f = here.getBlock().getSpeedFactor();
         if (here.is(net.minecraft.world.level.block.Blocks.WATER) || here.is(net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN) || f != 1.0F) {
             return f;
         }
-        return level.getBlockState(under(x, y, z)).getBlock().getSpeedFactor();
+        return state(under(x, y, z)).getBlock().getSpeedFactor();
     }
 
     @Override
     public float jumpFactor(double x, double y, double z) {
-        float f = level.getBlockState(BlockPos.containing(x, y, z)).getBlock().getJumpFactor();
-        return f == 1.0F ? level.getBlockState(under(x, y, z)).getBlock().getJumpFactor() : f;
+        float f = state(BlockPos.containing(x, y, z)).getBlock().getJumpFactor();
+        return f == 1.0F ? state(under(x, y, z)).getBlock().getJumpFactor() : f;
     }
 
     @Override
     public boolean ladder(double x, double y, double z) {
-        return level.getBlockState(BlockPos.containing(x, y, z)).is(net.minecraft.tags.BlockTags.CLIMBABLE);
+        return state(BlockPos.containing(x, y, z)).is(net.minecraft.tags.BlockTags.CLIMBABLE);
     }
 
     public boolean solid(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
-        return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
+        return !state(pos).getCollisionShape(level, pos).isEmpty();
     }
 
     /** A whole cube, with no lower part a body could step up by. */
     boolean full(BlockPos pos) {
-        return level.getBlockState(pos).isCollisionShapeFullBlock(level, pos);
+        return state(pos).isCollisionShapeFullBlock(level, pos);
     }
 
     /** Room for a body part: no collision and no lava or fire to burn in. */
     public boolean open(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
-        BlockState state = level.getBlockState(pos);
+        BlockState state = state(pos);
         return clear(pos, state) && !dangerous(pos, state);
     }
 
@@ -114,14 +142,14 @@ public final class World implements Physics.Terrain {
     boolean doorway(BlockPos feet) {
         for (int dy = 0; dy <= 1; dy++) {
             BlockPos pos = feet.above(dy);
-            BlockState state = level.getBlockState(pos);
+            BlockState state = state(pos);
             if (dangerous(pos, state) || (!clear(pos, state) && !Passages.canOpen(state))) {
                 return false;
             }
         }
         double below = top(feet.getX(), feet.getY() - 1, feet.getZ());
         return below >= 0.5 && below <= 1 && !water(feet)
-                && !level.getBlockState(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK);
+                && !state(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK);
     }
 
     private boolean dangerous(BlockPos pos, BlockState state) {
@@ -138,7 +166,7 @@ public final class World implements Physics.Terrain {
             if (!loaded(pos)) {
                 return false;
             }
-            BlockState state = level.getBlockState(pos);
+            BlockState state = state(pos);
             if (dangerous(pos, state) || state.getFluidState().is(FluidTags.WATER)) {
                 return false;
             }
@@ -153,7 +181,7 @@ public final class World implements Physics.Terrain {
      */
     public double top(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
-        net.minecraft.world.phys.shapes.VoxelShape shape = level.getBlockState(pos).getCollisionShape(level, pos);
+        net.minecraft.world.phys.shapes.VoxelShape shape = state(pos).getCollisionShape(level, pos);
         if (shape.isEmpty()) {
             return 0;
         }
@@ -178,7 +206,7 @@ public final class World implements Physics.Terrain {
         }
         // The bottom of a barrel fits under the feet but the rim blocks every way in.
         BlockPos pos = new BlockPos(x, y, z);
-        BlockState state = level.getBlockState(pos);
+        BlockState state = state(pos);
         return !dangerous(pos, state) && state.getCollisionShape(level, pos).max(net.minecraft.core.Direction.Axis.Y) <= THIN;
     }
 
@@ -190,6 +218,10 @@ public final class World implements Physics.Terrain {
      * thin layer in the cell itself; with room for the body over it and nothing that burns or hurts.
      */
     public boolean standable(BlockPos feet) {
+        return memory == null ? stands(feet) : memory.standable(feet, this::stands);
+    }
+
+    private boolean stands(BlockPos feet) {
         int x = feet.getX();
         int y = feet.getY();
         int z = feet.getZ();
@@ -197,13 +229,13 @@ public final class World implements Physics.Terrain {
         boolean onBelow = below >= 0.5 && below <= 1.0 && open(x, y, z);
         boolean onLayer = thin(x, y, z) && openOrThin(x, y - 1, z) == false;
         return (onBelow || onLayer) && open(x, y + 1, z)
-                && !level.getBlockState(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
-                && !level.getFluidState(feet).is(FluidTags.WATER);
+                && !state(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
+                && !fluid(feet).is(FluidTags.WATER);
     }
 
     /** A fence is a narrow jump target, never a full walking surface. */
     boolean fenceTop(BlockPos feet) {
-        if (!level.getBlockState(feet.below()).is(net.minecraft.tags.BlockTags.FENCES)) {
+        if (!state(feet.below()).is(net.minecraft.tags.BlockTags.FENCES)) {
             return false;
         }
         int x = feet.getX(), y = feet.getY(), z = feet.getZ();
@@ -240,7 +272,7 @@ public final class World implements Physics.Terrain {
 
     /** Water a body can be in with its head out, wherever it runs: no place to go into, but one to get out of. */
     boolean afloat(BlockPos feet) {
-        return water(feet) && level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
+        return water(feet) && state(feet).getCollisionShape(level, feet).isEmpty()
                 && open(feet.getX(), feet.getY() + 1, feet.getZ());
     }
 
@@ -256,14 +288,14 @@ public final class World implements Physics.Terrain {
             if (!seen.add(pos)) {
                 continue;
             }
-            var fluid = level.getFluidState(pos);
+            var fluid = fluid(pos);
             Vec3 flow = fluid.getFlow(level, pos);
             // The top of a waterfall may itself have zero horizontal flow. Check the column below it.
-            var below = level.getFluidState(pos.below());
+            var below = fluid(pos.below());
             var falling = net.minecraft.world.level.material.FlowingFluid.FALLING;
             if (flow.y < 0 || fluid.getOptionalValue(falling).orElse(false)
                     || !fluid.isSource() && (below.getOptionalValue(falling).orElse(false)
-                    || below.isEmpty() && level.getBlockState(pos.below()).getCollisionShape(level, pos.below()).isEmpty())) {
+                    || below.isEmpty() && state(pos.below()).getCollisionShape(level, pos.below()).isEmpty())) {
                 return false;
             }
             for (var side : net.minecraft.core.Direction.Plane.HORIZONTAL) {
@@ -276,7 +308,7 @@ public final class World implements Physics.Terrain {
                 }
                 if (water(next)) {
                     queue.add(next);
-                } else if (level.getBlockState(next).getCollisionShape(level, next).isEmpty()
+                } else if (state(next).getCollisionShape(level, next).isEmpty()
                         && top(next.getX(), next.getY() - 1, next.getZ()) == 0) {
                     return false;
                 }
@@ -296,7 +328,7 @@ public final class World implements Physics.Terrain {
         for (int x = Mth.floor(box.minX); x < Mth.ceil(box.maxX); x++) {
             for (int y = Mth.floor(box.minY); y < Mth.ceil(box.maxY); y++) {
                 for (int z = Mth.floor(box.minZ); z < Mth.ceil(box.maxZ); z++) {
-                    var fluid = level.getFluidState(pos.set(x, y, z));
+                    var fluid = fluid(pos.set(x, y, z));
                     double amount = fluid.is(FluidTags.WATER) ? y + fluid.getHeight(level, pos) - box.minY : -1;
                     if (amount >= 0) {
                         depth = Math.max(depth, amount);
@@ -341,7 +373,7 @@ public final class World implements Physics.Terrain {
     private static final double FOOT = 0.29;
 
     public boolean water(BlockPos pos) {
-        return level.getFluidState(pos).is(FluidTags.WATER);
+        return fluid(pos).is(FluidTags.WATER);
     }
 
     /** Prove small closed rooms unreachable without exploring the island. Partial shapes and
@@ -362,7 +394,7 @@ public final class World implements Physics.Terrain {
                 if (!loaded(next)) {
                     return false;
                 }
-                if (!seen.contains(next) && !level.getBlockState(next).isCollisionShapeFullBlock(level, next)) {
+                if (!seen.contains(next) && !state(next).isCollisionShapeFullBlock(level, next)) {
                     queue.add(next);
                     seen.add(next);
                 }

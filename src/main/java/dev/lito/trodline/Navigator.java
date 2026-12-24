@@ -661,6 +661,8 @@ public final class Navigator {
     }
 
     private static Forecast forecast(World world, List<Segment> segments, double[] each, Physics.State s) {
+        // Gone over within one tick, so no block changes on the way.
+        world = world.remembering();
         Input held = Input.still(0);
         Drive drive = new Drive();
         int total = 0;

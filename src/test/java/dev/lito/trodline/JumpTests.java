@@ -1,10 +1,20 @@
 package dev.lito.trodline;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -110,5 +120,46 @@ public final class JumpTests {
         }
         helper.assertTrue(planner.asked() * 2 < offered, planner.asked() + " jumps tried of " + offered);
         helper.succeed();
+    }
+
+    /** Shapes of every kind, a fence reaching over its cell among them: the memory gives a body the same walls as the level. */
+    @GameTest(template = TEMPLATE)
+    public static void rememberedBlocksStopABodyAsTheLevelDoes(GameTestHelper helper) {
+        BlockState[] kinds = {Blocks.STONE.defaultBlockState(), Blocks.OAK_SLAB.defaultBlockState(), Blocks.OAK_FENCE.defaultBlockState(),
+                Blocks.OAK_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.EAST), Blocks.LADDER.defaultBlockState(),
+                Blocks.FARMLAND.defaultBlockState(), Blocks.WATER_CAULDRON.defaultBlockState(), Blocks.WHITE_CARPET.defaultBlockState()};
+        final int size = 6;
+        final int boxes = 4000;
+        ServerLevel level = helper.getLevel();
+        RandomSource random = RandomSource.create(1);
+        for (BlockPos pos : BlockPos.betweenClosed(START, START.offset(size - 1, size - 1, size - 1))) {
+            if (random.nextInt(3) == 0) {
+                // Laid without telling the neighbours, so nothing falls off or joins up.
+                level.setBlock(helper.absolutePos(pos), kinds[random.nextInt(kinds.length)], Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE);
+            }
+        }
+        World world = new World(level);
+        World memory = world.remembering();
+        BlockPos corner = helper.absolutePos(START);
+        int stopped = 0;
+        for (int i = 0; i < boxes; i++) {
+            double x = corner.getX() + random.nextInt(size * 8) / 8.0;
+            double y = corner.getY() + random.nextInt(size * 16) / 16.0;
+            double z = corner.getZ() + random.nextInt(size * 8) / 8.0;
+            AABB box = Physics.box(x, y, z).expandTowards(random.nextDouble() - 0.5, random.nextDouble() - 0.5, random.nextDouble() - 0.5);
+            List<AABB> remembered = boxes(memory.colliders(box));
+            helper.assertTrue(boxes(world.colliders(box)).equals(remembered), "other walls about " + box);
+            stopped += remembered.size();
+            BlockPos cell = BlockPos.containing(x, y, z);
+            helper.assertTrue(world.standable(cell) == memory.standable(cell) && world.floor(cell) == memory.floor(cell), "another ground at " + cell);
+        }
+        helper.assertTrue(stopped > boxes, "the boxes hardly touched a block");
+        helper.succeed();
+    }
+
+    private static List<AABB> boxes(Iterable<VoxelShape> shapes) {
+        List<AABB> boxes = new ArrayList<>();
+        shapes.forEach(shape -> boxes.addAll(shape.toAabbs()));
+        return boxes;
     }
 }

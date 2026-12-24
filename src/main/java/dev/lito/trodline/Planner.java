@@ -58,7 +58,8 @@ public final class Planner {
     private static final int OBSTACLE_DOWN = 16;
     private static final int OBSTACLE_UP = 4;
 
-    private final World world;
+    /** Each block is looked at once for a plan. */
+    private World world;
     private final boolean allowGaps;
     private final Roads.Graph roads;
     private final Map<BlockPos, List<Step>> neighbors = new HashMap<>();
@@ -77,7 +78,7 @@ public final class Planner {
 
     Planner(World world, boolean allowGaps, Roads roads) {
         this.roads = roads == null ? null : roads.graph(world.level());
-        this.world = world;
+        this.world = world.remembering();
         this.allowGaps = allowGaps;
     }
 
@@ -161,6 +162,7 @@ public final class Planner {
     }
 
     public Plan plan(BlockPos from, BlockPos to) {
+        world = world.remembering();
         neighbors.clear();
         tried.clear();
         remaining = MOST_SEARCHED;
