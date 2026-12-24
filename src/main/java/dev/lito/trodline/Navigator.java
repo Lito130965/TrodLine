@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 
@@ -23,6 +24,10 @@ public final class Navigator {
 
     /** How far from a segment's start the body may be and still begin it. */
     private static final double START_SLACK = 0.8;
+    /** From the middle of a cell to a body that still has a foot on it, over its corner. */
+    private static final double MOST_CENTRING = 1.2;
+    /** A difference in height smaller than any step. */
+    private static final double LEVEL = 0.05;
     /** How far up or down from a swim's start the body may be: it bobs on the surface. */
     private static final double WET_SLACK = 1.3;
     /** Ticks a body still in the air at a segment's start is given to come down. */
@@ -84,6 +89,8 @@ public final class Navigator {
         this.route = route;
         routeStart = from;
         settling = 0;
+        centring = null;
+        centred = false;
         steps = route.steps();
         pieceOf = route.pieces();
         segments = route.segments();
@@ -387,8 +394,38 @@ public final class Navigator {
                 : end(body, new Outcome(false, what + " at " + body.entity().blockPosition().toShortString() + " does not let it out"));
     }
 
+    /** The steps to the middle of the cell a move starts from, for a body that stands at its edge. */
+    private Parkour centring;
+    private boolean centred;
+
+    /** Off the middle by more than a move allows for, or beside the cell on something lower: goes there first, once a move. */
+    private boolean centre(Body body, Segment seg) {
+        if (centring == null) {
+            Vec3 at = body.entity().position();
+            Vec3 middle = seg.from().with(Direction.Axis.Y, world.floor(stepFrom(seg.first())));
+            double off = horizontal(at, middle);
+            double level = Math.abs(at.y - middle.y);
+            if (centred || !body.entity().onGround() || body.entity().isInWater() || off > MOST_CENTRING || level > Physics.STEP
+                    || off <= START_SLACK && (index > 0 || level < LEVEL)) {
+                return false;
+            }
+            centred = true;
+            centring = Parkour.centre(world, state(body), middle);
+        }
+        Input keys = centring == null ? Drive.MISSED : centring.next(state(body));
+        if (keys == Drive.MISSED || keys == Drive.DONE) {
+            centring = null;
+            return false;
+        }
+        body.drive(keys);
+        return true;
+    }
+
     private Outcome advance(Body body) {
         Segment seg = segments.get(index);
+        if (ticks == 0 && centre(body, seg)) {
+            return null;
+        }
         if (ticks == 0) {
             drive = new Drive();
             boolean wet = seg.kind() == Planner.Kind.SWIM || seg.kind() == Planner.Kind.EXIT || body.entity().isInWater();
@@ -644,6 +681,7 @@ public final class Navigator {
         }
         index++;
         ticks = 0;
+        centred = false;
         return index >= segments.size() ? arrived(body) : null;
     }
 

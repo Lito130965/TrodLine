@@ -17,6 +17,8 @@ final class Parkour {
     private static final double EDGE_BRAKING_DISTANCE = 0.55;
     private static final int MAX_CREEP_TICKS = 120;
     private static final int MAX_SETTLE_TICKS = 24;
+    /** Near enough to the middle of a cell for any move that starts there. */
+    private static final double CENTRED = 0.15;
     private static final int MAX_HOP_TICKS = 16;
     private static final int CLIMB_TICKS_PER_BLOCK = 10;
     /** So near the ground beside the ladder's foot it steers out, off the rungs. */
@@ -365,6 +367,20 @@ final class Parkour {
             }
         }
         return false;
+    }
+
+    /** A body that stands off the middle of its cell, as far as on the next one's edge: to the middle, or null if it cannot. */
+    static Parkour centre(World world, Physics.State at, Vec3 middle) {
+        Parkour route = new Parkour(world, at);
+        for (int tick = 0; tick < MAX_SETTLE_TICKS; tick++) {
+            if (route.body.onGround && Math.hypot(middle.x - route.body.x, middle.z - route.body.z) < CENTRED) {
+                return Math.abs(route.body.y - middle.y) < TOLERANCE && route.press(Input.still(0)) && route.body.onGround ? route : null;
+            }
+            if (!route.press(Input.walk(route.toward(middle, BRAKE_LOOKAHEAD))) || Math.abs(route.body.y - middle.y) > Physics.STEP) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private boolean settle(Vec3 target) {

@@ -18,7 +18,9 @@ import net.minecraft.gametest.framework.TestFunction;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -285,5 +287,39 @@ public final class SurvivalWalkTests {
             var result = request.tick();
             helper.assertTrue(result != null && result.navigator() != null && result.navigator().target().equals(end), "no reachable candidate");
         });
+    }
+
+    /** The middle of the body is over nothing on both sides, and only a foot is on the block. */
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = WALK_TICKS)
+    public static void jumpsOffFromTheCornerOfABlock(GameTestHelper helper) {
+        BlockPos start = new BlockPos(4, FLOOR, 2);
+        helper.setBlock(start, Blocks.STONE);
+        Course.floor(helper, 7, 10, FLOOR);
+        TestBody body = Course.at(helper, 5.12, FLOOR + 1, 3.12);
+        Course.arrives(helper, body, new BlockPos(9, FLOOR + 1, 2), done -> { });
+    }
+
+    /** Stairs run into a greenhouse wall: only their low step sticks out from under it. */
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = WALK_TICKS)
+    public static void stepsOffAStairUnderAWall(GameTestHelper helper) {
+        leavesTheStair(helper, FLOOR);
+    }
+
+    @GameTest(template = Course.TEMPLATE, timeoutTicks = WALK_TICKS)
+    public static void stepsUpFromAStairUnderAWall(GameTestHelper helper) {
+        leavesTheStair(helper, FLOOR + 1);
+    }
+
+    private static void leavesTheStair(GameTestHelper helper, int ground) {
+        for (int x = 2; x <= 10; x++) {
+            helper.setBlock(new BlockPos(x, FLOOR + 1, 2), Blocks.COBBLESTONE_STAIRS.defaultBlockState().setValue(StairBlock.FACING, Direction.NORTH));
+            helper.setBlock(new BlockPos(x, FLOOR + 2, 2), Blocks.GLASS_PANE.defaultBlockState()
+                    .setValue(IronBarsBlock.EAST, true).setValue(IronBarsBlock.WEST, true));
+            for (int y = FLOOR; y <= ground; y++) {
+                helper.setBlock(new BlockPos(x, y, 3), Blocks.STONE);
+            }
+        }
+        TestBody body = Course.at(helper, 4.3, FLOOR + 1.5, 2.87);
+        Course.arrives(helper, body, new BlockPos(9, ground + 1, 3), done -> { });
     }
 }

@@ -316,7 +316,8 @@ public final class World implements Physics.Terrain {
             return cell;
         }
         // At an edge the middle of the body may be over nothing while a foot is on the next block: that is where it stands.
-        BlockPos best = cell;
+        // On the low step of a stair under a wall there is no such block, and the ground beside the step is where it goes.
+        BlockPos best = world.standable(cell.below()) ? cell.below() : cell;
         double nearest = Double.MAX_VALUE;
         for (double dx : new double[] {-FOOT, FOOT}) {
             for (double dz : new double[] {-FOOT, FOOT}) {
