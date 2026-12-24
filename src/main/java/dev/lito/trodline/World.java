@@ -79,7 +79,7 @@ public final class World implements Physics.Terrain {
 
     @Override
     public boolean ladder(double x, double y, double z) {
-        return level.getBlockState(BlockPos.containing(x, y, z)).is(net.minecraft.world.level.block.Blocks.LADDER);
+        return level.getBlockState(BlockPos.containing(x, y, z)).is(net.minecraft.tags.BlockTags.CLIMBABLE);
     }
 
     public boolean solid(int x, int y, int z) {

@@ -6,7 +6,6 @@ import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.phys.Vec3;
 
@@ -20,6 +19,12 @@ final class Parkour {
     private static final int MAX_SETTLE_TICKS = 24;
     private static final int MAX_HOP_TICKS = 16;
     private static final int CLIMB_TICKS_PER_BLOCK = 10;
+    /** So near the ground beside the ladder's foot it steers out, off the rungs. */
+    private static final double LADDER_FOOT = 0.2;
+    /** A body in the column has a hundredth of a block to spare beside the ladder, and more on the other sides. */
+    private static final double LADDER_SLACK = 0.05;
+    /** From the middle of a ladder's column away from its rungs: they are thick enough to stand on. */
+    private static final double CLEAR_OF_RUNGS = 0.12;
     private static final int BRAKE_LOOKAHEAD = 3;
     // Outside a quarter-block post but still over the supporting block with room to brake.
     private static final double SIDE = 0.58;
@@ -82,8 +87,9 @@ final class Parkour {
         if (!w.loaded(p)) {
             return null;
         }
+        // Any mod's ladder hangs on a wall as the game's own does. Vines and scaffolding have no such side.
         var state = w.level().getBlockState(p);
-        return state.is(Blocks.LADDER) ? state.getValue(LadderBlock.FACING).getOpposite() : null;
+        return state.is(BlockTags.CLIMBABLE) && state.hasProperty(LadderBlock.FACING) ? state.getValue(LadderBlock.FACING).getOpposite() : null;
     }
 
     static void ladders(World w, BlockPos at, List<Planner.Step> moves) {
@@ -100,6 +106,7 @@ final class Parkour {
             }
         }
         for (Direction d : Direction.Plane.HORIZONTAL) {
+            findBottom(w, at, at.relative(d), moves);
             for (int gap = 1; gap <= LADDER_REACH; gap++) {
                 BlockPos p = at.relative(d, gap);
                 if (wall(w, p) == d || wall(w, p.above()) == d) {
@@ -123,6 +130,28 @@ final class Parkour {
         }
         if (top.getY() - at.getY() <= MAX_CLIMB) {
             add(w, at, top, Planner.Kind.CLIMB, moves);
+        }
+    }
+
+    /** Down the ladder in the next column, to the ground beside its foot. */
+    private static void findBottom(World w, BlockPos at, BlockPos column, List<Planner.Step> moves) {
+        BlockPos rung = column.below();
+        Direction face = wall(w, rung);
+        if (face == null || !w.open(column.getX(), column.getY(), column.getZ()) || !w.open(column.getX(), column.getY() + 1, column.getZ())) {
+            return;
+        }
+        while (wall(w, rung.below()) == face && at.getY() - rung.getY() < MAX_CLIMB) {
+            rung = rung.below();
+        }
+        for (Direction side : List.of(face.getOpposite(), face.getClockWise(), face.getCounterClockWise())) {
+            BlockPos beside = rung.relative(side);
+            for (int fall = 0; fall < Planner.MOST_FALL; fall++) {
+                BlockPos foot = beside.below(fall);
+                if (w.loaded(foot) && w.standable(foot) && at.getY() - foot.getY() > Planner.MOST_FALL) {
+                    add(w, at, foot, Planner.Kind.CLIMB, moves);
+                    return;
+                }
+            }
         }
     }
 
@@ -151,6 +180,15 @@ final class Parkour {
         }
         if (kind == Planner.Kind.CORNER) {
             return quickestCorner(w, s, at, to);
+        }
+        if (kind == Planner.Kind.CLIMB && to.getY() < at.getY()) {
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                Parkour route = new Parkour(w, s);
+                if (wall(w, at.relative(d).below()) != null && route.descend(at.relative(d), to)) {
+                    return route;
+                }
+            }
+            return null;
         }
         if (kind == Planner.Kind.CLIMB) {
             Direction face = wall(w, to.below());
@@ -298,6 +336,32 @@ final class Parkour {
             }
             if (!press(body.y < target.y - 0.2 ? in.jumping() : in)) {
                 return false;
+            }
+        }
+        return false;
+    }
+
+    /** Off the edge into the ladder's column and down it with the keys let go: the ladder itself holds the pace. */
+    private boolean descend(BlockPos column, BlockPos to) {
+        double floor = world.floor(to);
+        double falling = 0;
+        Vec3 out = Vec3.atBottomCenterOf(to);
+        Vec3 shaft = Vec3.atBottomCenterOf(column).relative(wall(world, column.below()).getOpposite(), CLEAR_OF_RUNGS);
+        for (int tick = 0; tick < MAX_CLIMB * CLIMB_TICKS_PER_BLOCK; tick++) {
+            boolean below = body.y - floor < LADDER_FOOT;
+            Vec3 middle = below ? out : shaft;
+            double left = Math.hypot(middle.x - body.x - BRAKE_LOOKAHEAD * body.vx, middle.z - body.z - BRAKE_LOOKAHEAD * body.vz);
+            double before = body.y;
+            // Pushing against a wall on a ladder would climb it again.
+            if (!press(left < LADDER_SLACK ? Input.still(0) : Input.walk(toward(middle, BRAKE_LOOKAHEAD)))) {
+                return false;
+            }
+            falling = body.onGround || world.ladder(body.x, body.y, body.z) ? 0 : falling + Math.max(0, before - body.y);
+            if (falling > Planner.MOST_FALL) {
+                return false;
+            }
+            if (body.onGround && below) {
+                return Math.abs(body.y - floor) < TOLERANCE && settle(new Vec3(out.x, floor, out.z));
             }
         }
         return false;
