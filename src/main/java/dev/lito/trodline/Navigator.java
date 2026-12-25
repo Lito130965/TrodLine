@@ -13,8 +13,9 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Takes a body from where it stands to a cell by the planner's way, with a player's keys: the way cut into
  * simple segments (a straight run, a step up, a drop, a jump), each begun by checking the body is where it was meant
- * to be, put right when it is a little off, and given up on with a reason when it is far off or takes too long, after
- * looking for a new way twice. The reason goes back to whoever asked for the way, who decides what to do.
+ * to be, put right when it is a little off, and given up on with a reason when it is far off or takes too long and new
+ * ways get it nowhere. When blocks change ahead, the rest of the way is looked for while the body goes on over what is
+ * left whole. The reason goes back to whoever asked for the way, who decides what to do.
  */
 public final class Navigator {
     /** One piece of the way done with the same keys: a straight run, or a single step up, drop or jump. */
@@ -39,6 +40,7 @@ public final class Navigator {
     /** A segment may take this many times its foreseen ticks, plus a little, before it counts as failed. */
     private static final double SLOW = 2.0;
     private static final int GRACE = 30;
+    /** New ways looked for at a stand without having come to a foothold it had not been on before. */
     private static final int MOST_REPLANS = 2;
     /** Boats and carts it gets out of on one way before it owns up that they keep taking it in. */
     private static final int MOST_SEATS = 5;
@@ -67,6 +69,11 @@ public final class Navigator {
     private double[] foreseenEach;
     private final List<String> went = new ArrayList<>();
     private int replans;
+    /** Changes of the way made on the run. */
+    private int turns;
+    /** Replans since the body last came to a foothold it had not been on. */
+    private int vain;
+    private final java.util.Set<BlockPos> trodden = new java.util.HashSet<>();
     private Request pending;
     private int total;
     private double foreseen;
@@ -82,10 +89,12 @@ public final class Navigator {
     }
 
     private record Route(List<Planner.Step> steps, List<Roads.Piece> pieces, List<Segment> segments,
-            double[] times, int ticks, double cost) {
+            double[] times, List<Passed> passed, int ticks, double cost) {
     }
 
     private Route route;
+    /** The blocks along each segment, to see when they change. */
+    private List<Passed> passed;
 
     private void follow(BlockPos from, Route route) {
         this.route = route;
@@ -100,8 +109,12 @@ public final class Navigator {
         index = 0;
         ticks = 0;
         fromRoad = (int) pieceOf.stream().filter(java.util.Objects::nonNull).count();
+        passed = new ArrayList<>(route.passed());
         foreseenEach = route.times();
         foreseen = total + route.ticks();
+        ahead = null;
+        lost = false;
+        checked = 0;
     }
 
     /** The same search can be finished immediately for a probe or resumed each tick for a walk. */
@@ -162,6 +175,13 @@ public final class Navigator {
 
         public static final boolean PROFILE = Boolean.getBoolean("trodline.profile");
 
+        /** So much of a tick for a body that runs meanwhile: it has the time, and others on the server run too. */
+        private static final long NANOS_ON_THE_RUN = 2_000_000;
+
+        private Start tickOnTheRun() {
+            return advance(new Planner.Budget(NODES_PER_TICK, NANOS_ON_THE_RUN));
+        }
+
         /** Null while planning. The caller holds position until a route or a refusal is ready. */
         public Start tick() {
             int share = ticks++ < UNSEEN_TICKS ? 1 : HASTE;
@@ -205,7 +225,8 @@ public final class Navigator {
                     List<Planner.Step> steps = plan.steps();
                     List<Segment> segments = segments(start, steps);
                     double[] times = new double[segments.size()];
-                    Forecast forecast = forecast(Passages.forecast(world, steps), segments, times);
+                    List<Passed> passed = new ArrayList<>();
+                    Forecast forecast = forecast(Passages.forecast(world, steps), segments, times, passed);
                     if (forecast.failed() >= 0) {
                         int i = forecast.failed();
                         BlockPos at = i == 0 ? start : steps.get(i - 1).to();
@@ -217,7 +238,7 @@ public final class Navigator {
                             continue;
                         }
                     } else {
-                        Route candidate = route(start, steps, planner, segments, times, forecast.ticks());
+                        Route candidate = route(start, steps, planner, segments, times, passed, forecast.ticks());
                         if (best == null || candidate.cost() <= best.cost()) {
                             best = candidate;
                         }
@@ -261,7 +282,7 @@ public final class Navigator {
     }
 
     private static Route route(BlockPos from, List<Planner.Step> steps, Planner planner, List<Segment> segments,
-            double[] times, int ticks) {
+            double[] times, List<Passed> passed, int ticks) {
         List<Roads.Piece> pieces = new ArrayList<>(steps.size());
         double cost = ticks;
         BlockPos at = from;
@@ -273,7 +294,7 @@ public final class Navigator {
             pieces.add(piece);
             at = step.to();
         }
-        return new Route(steps, pieces, segments, times, ticks, cost);
+        return new Route(steps, pieces, segments, times, passed, ticks, cost);
     }
 
     public record Start(Navigator navigator, Outcome refused) {
@@ -314,7 +335,7 @@ public final class Navigator {
         }
         List<Planner.Step> steps = List.of(new Planner.Step(goal, Planner.Kind.JUMP, jump.ticks()));
         Route route = new Route(steps, java.util.Collections.singletonList(null), segments(from, steps),
-                new double[]{jump.ticks()}, jump.ticks(), jump.ticks());
+                new double[]{jump.ticks()}, List.of(new Passed()), jump.ticks(), jump.ticks());
         return new Navigator(world, from, goal, null, route, false, false);
     }
 
@@ -370,6 +391,8 @@ public final class Navigator {
             // Put down beside the seat, not where the way was to go on: the rest of it is looked for from here.
             seat = null;
             pending = null;
+            ahead = null;
+            lost = false;
             landing = MOST_LANDING;
             carried = true;
         }
@@ -379,10 +402,263 @@ public final class Navigator {
         if (pending != null) {
             return resume(body);
         }
+        if (index < segments.size()) {
+            Outcome cut = lookAhead(body);
+            if (cut != null || pending != null) {
+                return cut;
+            }
+        }
         if (index >= segments.size()) {
-            return arrived(body);
+            return atTheEnd(body);
         }
         return advance(body);
+    }
+
+    /** A search for the rest of the way from the last foothold of the way as it is now, made while the body is on its way there. */
+    private Request ahead;
+    /** The rest found, until the body is where it can be joined on. */
+    private Route rest;
+    /** No rest was found from there. The body goes to where the way ends now, and looks round once more before it owns up. */
+    private boolean lost;
+    /** The next of the farther segments to be looked at. */
+    private int checked;
+
+    /** So many segments are looked at on every tick, and one of so many more. */
+    private static final int NEAR = 3;
+    private static final int FAR = 12;
+    /** The rest of the way is looked for from a foothold about this many ticks before the body, so the search has the time. */
+    private static final double LEAD = 20;
+    /** A run can still be brought to a stand on a block's middle this far away. */
+    private static final double ROOM_TO_BRAKE = 0.9;
+    /** After the joint so many segments are gone over with the speed the body brings; then it has settled into the way as foreseen. */
+    private static final int SETTLED_AFTER = 3;
+
+    /** Finds out in time what has changed on the way, and has the rest looked for while the body goes on over what is whole. */
+    private Outcome lookAhead(Body body) {
+        int broken = broken(body);
+        if (broken >= 0) {
+            Outcome stop = turnOff(body, broken);
+            if (stop != null || pending != null) {
+                return stop;
+            }
+        }
+        if (ahead != null) {
+            Start found = ahead.tickOnTheRun();
+            if (found != null) {
+                ahead = null;
+                rest = found.refused() == null ? found.navigator().route : null;
+                lost = rest == null;
+            }
+        }
+        if (rest != null) {
+            join(body);
+        }
+        return null;
+    }
+
+    /** The first move of the way that no longer holds, or -1. The next segments are looked at always, one of the farther ones in turn. */
+    private int broken(Body body) {
+        if (passed.get(index).changed(world.level()) && body.entity().onGround()) {
+            int failed = failsNow(body);
+            if (failed >= 0) {
+                return failed;
+            }
+            passed.get(index).renew(world.level());
+        }
+        for (int i = index + 1; i < Math.min(index + NEAR, segments.size()); i++) {
+            int failed = failsLater(i);
+            if (failed >= 0) {
+                return failed;
+            }
+        }
+        int farther = index + NEAR + checked++ % (FAR - NEAR);
+        return farther < segments.size() ? failsLater(farther) : -1;
+    }
+
+    /** The segment under way, from where the body is: what it has begun on the ground it can still leave off. */
+    private int failsNow(Body body) {
+        Segment seg = segments.get(index);
+        int step = stepUnderWay(body);
+        for (int i = step; i <= seg.last(); i++) {
+            if (!firm(i)) {
+                return i;
+            }
+        }
+        Drive same = drive.copy();
+        if (same == null) {
+            // Its keys were worked out beforehand, for the blocks as they were.
+            drive = new Drive();
+            same = new Drive();
+        }
+        Forecast forecast = forecast(open(seg), segments, new double[segments.size()], state(body), null, same, index, index + 1);
+        return forecast.failed() < 0 ? -1 : Math.max(step, forecast.failed());
+    }
+
+    private int failsLater(int segment) {
+        if (!passed.get(segment).changed(world.level())) {
+            return -1;
+        }
+        Segment seg = segments.get(segment);
+        for (int i = seg.first(); i <= seg.last(); i++) {
+            if (!firm(i)) {
+                return i;
+            }
+        }
+        Forecast forecast = forecast(open(seg), segments, new double[segments.size()], standing(world, seg.from()), null, new Drive(), segment, segment + 1);
+        if (forecast.failed() < 0) {
+            passed.get(segment).renew(world.level());
+        }
+        return forecast.failed();
+    }
+
+    /** With the doors of this segment open, as the body will open them. */
+    private World open(Segment seg) {
+        return Passages.forecast(world, steps.subList(seg.first(), seg.last() + 1));
+    }
+
+    /** Whether there is still something to stand, land or swim on where a move goes. */
+    private boolean firm(int step) {
+        BlockPos cell = steps.get(step).to();
+        if (!world.loaded(cell)) {
+            return true;
+        }
+        return switch (steps.get(step).kind()) {
+            case WALK -> world.standable(cell) || world.doorway(cell);
+            case SWIM -> world.water(cell);
+            default -> world.canLand(cell);
+        };
+    }
+
+    /** The move the body is making. */
+    private int stepUnderWay(Body body) {
+        Segment seg = segments.get(index);
+        int count = seg.last() - seg.first() + 1;
+        return seg.first() + Mth.clamp(Mth.floor(progress(body.entity().position(), seg) * count), 0, count - 1);
+    }
+
+    /** Leaves off the way before the broken move, and has the rest looked for from a foothold the body has yet to come to. */
+    private Outcome turnOff(Body body, int broken) {
+        int under = stepUnderWay(body);
+        String why = "ground changed ahead on the way to " + steps.get(broken).to().toShortString();
+        if (broken == under || broken == under + 1 && body.entity().onGround()
+                && horizontal(body.entity().position(), Vec3.atBottomCenterOf(steps.get(under).to())) < ROOM_TO_BRAKE) {
+            return replan(body, why, false);
+        }
+        int joint = joint(body, under, broken - 1);
+        TrodLine.LOGGER.info("[nav] {}; the rest is looked for from {} on the run", why, steps.get(joint).to().toShortString());
+        trust(broken, false);
+        cut(joint);
+        lookFrom(steps.get(joint).to());
+        return null;
+    }
+
+    private void lookFrom(BlockPos cell) {
+        turns++;
+        rest = null;
+        lost = false;
+        ahead = new Request(world, cell, target, roads, allowGaps, needsReturn ? origin : null);
+        exact.forEach((from, moves) -> moves.forEach(move -> ahead.planner.reject(from, move)));
+    }
+
+    /** The first foothold far enough before the body for a search to end in time, else the last whole one. */
+    private int joint(Body body, int under, int last) {
+        double left = -ticks;
+        for (int i = index; i < segments.size(); i++) {
+            Segment seg = segments.get(i);
+            double each = foreseenEach[i] / (seg.last() - seg.first() + 1);
+            for (int step = seg.first(); step <= seg.last(); step++) {
+                left += each;
+                if (step >= last) {
+                    return last;
+                }
+                BlockPos cell = steps.get(step).to();
+                if (step >= under && left >= LEAD && world.canLand(cell)
+                        && (step > under || horizontal(body.entity().position(), Vec3.atBottomCenterOf(cell)) >= ROOM_TO_BRAKE)) {
+                    return step;
+                }
+            }
+        }
+        return last;
+    }
+
+    /** The way ends with this move from now on: the body comes to a stand there unless the rest is joined on before. */
+    private void cut(int last) {
+        int ending = 0;
+        while (segments.get(ending).last() < last) {
+            ending++;
+        }
+        Segment seg = segments.get(ending);
+        double share = (last - seg.first() + 1.0) / (seg.last() - seg.first() + 1);
+        segments = new ArrayList<>(segments.subList(0, ending + 1));
+        foreseenEach = java.util.Arrays.copyOf(foreseenEach, ending + 1);
+        passed = new ArrayList<>(passed.subList(0, ending + 1));
+        steps = new ArrayList<>(steps.subList(0, last + 1));
+        pieceOf = new ArrayList<>(pieceOf.subList(0, last + 1));
+        if (share < 1) {
+            segments.set(ending, new Segment(seg.kind(), seg.from(), Vec3.atBottomCenterOf(steps.get(last).to()), seg.ticks() * share, seg.first(), last));
+            foreseenEach[ending] *= share;
+        }
+        foresee();
+    }
+
+    /** Hangs the rest on the way if the body can go over the joint at the speed it has; else it comes to a stand there first. */
+    private void join(Body body) {
+        Drive same = drive.copy();
+        if (ticks > 0 && same == null) {
+            return;
+        }
+        List<Planner.Step> joined = new ArrayList<>(steps);
+        joined.addAll(rest.steps());
+        List<Segment> ways = new ArrayList<>(segments);
+        for (Segment seg : rest.segments()) {
+            ways.add(new Segment(seg.kind(), seg.from(), seg.to(), seg.ticks(), seg.first() + steps.size(), seg.last() + steps.size()));
+        }
+        int settled = Math.min(ways.size(), segments.size() + SETTLED_AFTER);
+        if (forecast(Passages.forecast(world, joined.subList(0, ways.get(settled - 1).last() + 1)), ways, new double[ways.size()], state(body), null,
+                ticks > 0 ? same : new Drive(), index, settled).failed() >= 0) {
+            return;
+        }
+        double[] times = java.util.Arrays.copyOf(foreseenEach, ways.size());
+        System.arraycopy(rest.times(), 0, times, segments.size(), rest.times().length);
+        steps = joined;
+        segments = ways;
+        foreseenEach = times;
+        pieceOf = new ArrayList<>(pieceOf);
+        pieceOf.addAll(rest.pieces());
+        passed.addAll(rest.passed());
+        fromRoad = (int) pieceOf.stream().filter(java.util.Objects::nonNull).count();
+        rest = null;
+        foresee();
+    }
+
+    private void foresee() {
+        foreseen = total - ticks;
+        for (int i = index; i < foreseenEach.length; i++) {
+            foreseen += foreseenEach[i];
+        }
+    }
+
+    /** At the end of the way as it is now: at the target, or where the rest is still being looked for. */
+    private Outcome atTheEnd(Body body) {
+        if (ahead == null && rest == null && !lost) {
+            return arrived(body);
+        }
+        body.drive(Input.still(body.entity().getYRot()));
+        if (!body.entity().onGround() && !body.entity().isInWater()) {
+            return null;
+        }
+        carried = true;
+        if (rest != null) {
+            // From a stand here it is as it was foreseen.
+            Route found = rest;
+            rest = null;
+            follow(here(body), found);
+            return segments.isEmpty() ? arrived(body) : null;
+        }
+        pending = ahead != null ? ahead : new Request(world, here(body), target, roads, allowGaps, needsReturn ? origin : null);
+        ahead = null;
+        lost = false;
+        return resume(body);
     }
 
     private Seat seat;
@@ -569,6 +845,17 @@ public final class Navigator {
         private static final int ALIGN_TICKS = 14;
         private Parkour maneuver;
 
+        /** For the model to go on from the middle of a segment; null when its keys were worked out beforehand. */
+        Drive copy() {
+            if (maneuver != null) {
+                return null;
+            }
+            Drive copy = new Drive();
+            copy.leftGround = leftGround;
+            copy.aligning = aligning;
+            return copy;
+        }
+
         Input keys(Segment seg, Segment following, Physics.State s, boolean wet, World terrain) {
             float yaw = Planner.yaw(seg.to().x - s.x, seg.to().z - s.z);
             double left = Math.hypot(seg.to().x - s.x, seg.to().z - s.z);
@@ -661,27 +948,33 @@ public final class Navigator {
      * The ticks the way takes, foreseen by driving the body through it in the model with the same keys as the body
      * including acceleration, turns and current while crossing water. Each segment's foreseen ticks go into the array. A failure identifies the obstructed move.
      */
-    private static Forecast forecast(World world, List<Segment> segments, double[] each) {
-        return segments.isEmpty() ? new Forecast(0, -1) : forecast(world, segments, each, standing(world, segments.getFirst().from()));
+    private static Forecast forecast(World world, List<Segment> segments, double[] each, List<Passed> passed) {
+        return segments.isEmpty() ? new Forecast(0, -1)
+                : forecast(world, segments, each, standing(world, segments.getFirst().from()), passed, new Drive(), 0, segments.size());
     }
 
     private static Forecast forecast(World world, List<Segment> segments, double[] each, Physics.State s) {
+        return forecast(world, segments, each, s, null, new Drive(), 0, segments.size());
+    }
+
+    /** From one segment to another, the last not included; the first may be under way by the given hands. Writes down the blocks each goes by, if asked. */
+    private static Forecast forecast(World world, List<Segment> segments, double[] each, Physics.State s, List<Passed> passed,
+            Drive drive, int index, int end) {
         // Gone over within one tick, so no block changes on the way.
         world = world.remembering();
         Input held = Input.still(0);
-        Drive drive = new Drive();
         int total = 0;
-        int index = 0;
         int ticks = 0;
         while (true) {
             total++;
-            if (index >= segments.size()) {
+            if (index >= end) {
                 return new Forecast(total, -1);
             }
-            Segment seg = segments.get(index);
-            if (ticks == 0) {
-                drive = new Drive();
+            if (passed != null && passed.size() <= index) {
+                passed.add(new Passed());
+                passed.getLast().by(s, world.level());
             }
+            Segment seg = segments.get(index);
             ticks++;
             if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
                 return blocked(seg, s);
@@ -693,6 +986,7 @@ public final class Navigator {
             if (keys == Drive.CONTINUE) {
                 each[index++] = ticks - 1;
                 ticks = 0;
+                drive = new Drive();
                 total--;
                 continue;
             }
@@ -703,13 +997,17 @@ public final class Navigator {
                 each[index] = ticks;
                 index++;
                 ticks = 0;
-                if (index >= segments.size()) {
+                drive = new Drive();
+                if (index >= end) {
                     return new Forecast(total, -1);
                 }
             } else {
                 held = keys;
             }
             Physics.advance(s, held, world);
+            if (passed != null) {
+                passed.getLast().by(s, world.level());
+            }
         }
     }
 
@@ -727,22 +1025,26 @@ public final class Navigator {
         for (int i = done.first(); i <= done.last(); i++) {
             walked.add(steps.get(i));
             trust(i, true);
+            if (trodden.add(steps.get(i).to())) {
+                vain = 0;
+            }
         }
         index++;
         ticks = 0;
         centred = false;
-        return index >= segments.size() ? arrived(body) : null;
+        return index >= segments.size() ? atTheEnd(body) : null;
     }
 
     private Outcome arrived(Body body) {
         if (roads != null && walked.size() == stepsFrom(origin)) {
             roads.remember(world.level(), origin, walked);
         }
+        int changes = replans + turns;
         TrodLine.LOGGER.info("[nav] arrived in {} ticks (foreseen {}), {} new ways; segments taken/foreseen: {}", total,
-                Math.round(foreseen), replans, went);
+                Math.round(foreseen), changes, went);
         return end(body, new Outcome(true, "arrived at " + target.toShortString() + " in " + total + " ticks (foreseen "
                 + Math.round(foreseen) + ")" + (fromRoad > 0 ? "; " + fromRoad + " of its moves by a known road" : "")
-                + (replans > 0 ? "; found a new way " + replans + (replans == 1 ? " time" : " times") + " midway" : "")));
+                + (changes > 0 ? "; found a new way " + changes + (changes == 1 ? " time" : " times") + " midway" : "")));
     }
 
     /** Whether every move from the start was gone (no new way was looked for midway): only then is it a road. */
@@ -758,7 +1060,7 @@ public final class Navigator {
     }
 
     /**
-     * Looks for a new way from where the body is, twice at most; then gives up with the reason. When the segment
+     * Looks for a new way from where the body is, and gives up with the reason once that has got it nowhere twice. When the segment
      * itself failed (it took too long, a jump came down wrong), the move it was making when it failed is left out of
      * every way looked for a while, so the new way goes round it.
      */
@@ -784,7 +1086,11 @@ public final class Navigator {
             }
         }
         BlockPos here = here(body);
-        if (replans < MOST_REPLANS && startsFrom(body, here)) {
+        ahead = null;
+        rest = null;
+        lost = false;
+        if (vain < MOST_REPLANS && startsFrom(body, here)) {
+            vain++;
             replans++;
             pending = new Request(world, here, target, roads, allowGaps, needsReturn ? origin : null);
             return resume(body);

@@ -31,6 +31,10 @@ final class TestBody extends PathfinderMob implements Body {
     private Navigator way;
     /** How the walk ended, or null while it lasts. */
     Navigator.Outcome outcome;
+    /** What leading it costs the server, to be read by a test. */
+    long spent;
+    long slowest;
+    int led;
 
     /** The type only lends its attributes: nothing of a zombie is in it. */
     TestBody(ServerLevel level, Vec3 at) {
@@ -62,8 +66,21 @@ final class TestBody extends PathfinderMob implements Body {
         outcome = null;
     }
 
+    Navigator way() {
+        return way;
+    }
+
     @Override
     protected void customServerAiStep() {
+        long began = System.nanoTime();
+        lead();
+        long took = System.nanoTime() - began;
+        spent += took;
+        slowest = Math.max(slowest, took);
+        led++;
+    }
+
+    private void lead() {
         if (asked != null) {
             Navigator.Start start = asked.tick();
             if (start != null) {
