@@ -1,0 +1,40 @@
+// -Ptests=HandsTests,MakeTests: runGameTestServer runs the game tests of these classes only (see ChosenTests).
+// The same file stands in TrodLine, the avatar mod and AI Assist. A mod built inside another one is not the one asked.
+def asked = gradle.parent == null ? providers.gradleProperty('tests').getOrNull() : null
+if (asked != null) {
+    def classes = [:]
+    (sourceSets.main.java + sourceSets.test.java).each { file ->
+        def text = file.text
+        if (text =~ /(?m)^@GameTestHolder\b/) {
+            classes[file.name - '.java'] = (text =~ /(?m)^package ([\w.]+);/)[0][1] + '.' + (file.name - '.java')
+        }
+    }
+    def names = asked.split(',')*.trim().findAll().unique()
+    def wrong = names - classes.keySet()
+    if (names.isEmpty() || wrong) {
+        throw new GradleException((wrong ? "-Ptests: no game tests in a class named ${wrong.join(', ')}." : '-Ptests names no class.')
+                + " There are: ${classes.keySet().sort().join(', ')}")
+    }
+    neoForge.runs.named('gameTestServer') {
+        // Nothing is of this namespace, so the game takes no test by itself: ChosenTests gives it those of the classes.
+        systemProperty 'neoforge.enabledGameTestNamespaces', 'chosen_by_class'
+        systemProperty 'gametests.classes', names.collect { classes[it] }.join(',')
+    }
+
+    // As it ends, the game writes every chunk through to the disk, which takes longer than all the rest of a small run.
+    // Nobody looks into that world afterwards, so where the machine has a folder in memory it lies there.
+    def memory = new File('/dev/shm')
+    if (memory.canWrite()) {
+        def world = new File(memory, 'game-tests-' + Integer.toHexString(projectDir.path.hashCode()))
+        neoForge.runs.named('gameTestServer') {
+            programArguments.addAll '--universe', world.path
+        }
+        def cleanChosenWorld = tasks.register('cleanChosenWorld', Delete) {
+            delete world
+        }
+        tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+            doFirst { world.deleteDir() }
+            finalizedBy cleanChosenWorld
+        }
+    }
+}

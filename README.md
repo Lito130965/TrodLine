@@ -11,6 +11,7 @@ cd ~/mc-trodline
 export JAVA_HOME=$(echo ~/.local/jdk/jdk-21*)
 ./gradlew jar                 # build/libs/trodline-0.1.0.jar
 ./gradlew runGameTestServer --console=plain -q --no-daemon
+./gradlew runGameTestServer --console=plain -q --no-daemon -Ptests=JumpTests,StairTests   # только эти классы
 ```
 
 Проверить маршруты на блоках настоящего места, не кладя карту в проект:
