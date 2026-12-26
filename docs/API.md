@@ -1,22 +1,22 @@
-# TrodLine: подключение и API
+# TrodLine: setup and API
 
-Версия 0.2.0, Minecraft 1.21.1, NeoForge 21.1.200 и новее, Java 21. Пакет `io.github.lito130965.trodline`, идентификатор мода `trodline`.
+Version 0.2.0, Minecraft 1.21.1, NeoForge 21.1.200 or newer, Java 21. Package `io.github.lito130965.trodline`, mod id `trodline`.
 
-TrodLine находит путь и проводит по нему живое существо клавишами игрока: бег, прыжки, лестницы, вода, двери, а если разрешить — стены и потолок.
+TrodLine finds a way and leads a living entity along it with a player's keys: running, jumps, ladders, water, doors and, if you allow it, walls and ceilings.
 
-| Решает TrodLine | Решает ваш мод |
+| TrodLine decides | Your mod decides |
 |---|---|
-| Есть ли путь и какой | Куда идти и когда |
-| Какие клавиши держать в этот такт | Кого тело видит, за кем гонится |
-| Когда путь сломался и как его обойти | Что делать после отказа |
-| Сколько места по высоте | Какую позу принять, анимация |
+| Whether there is a way, and which one | Where to go and when |
+| Which keys to hold on this tick | Whom the body sees and chases |
+| When the way is broken and how to get around | What to do after a refusal |
+| How much height there is | Which posture to take, animation |
 
-Блоков TrodLine не ставит и не ломает. Нет пути — вернёт отказ с причиной.
+TrodLine does not place or break blocks. With no way there, it returns a refusal with a reason.
 
-## 1. Подключение
+## 1. Setup
 
-1. Положите `trodline-0.2.0.jar` в папку `libs` своего мода. Собрать его самому: `gradlew jar`, файл появится в `build/libs`.
-2. В `build.gradle`:
+1. Put `trodline-0.2.0.jar` into the `libs` folder of your mod. To build it yourself, run `./gradlew jar`; the file appears in `build/libs`.
+2. In `build.gradle`:
 
 ```groovy
 dependencies {
@@ -24,7 +24,7 @@ dependencies {
 }
 ```
 
-3. В `src/main/resources/META-INF/neoforge.mods.toml` (вместо `yourmod` — ваш идентификатор):
+3. In `src/main/resources/META-INF/neoforge.mods.toml` (put your mod id in place of `yourmod`):
 
 ```toml
 [[dependencies.yourmod]]
@@ -35,11 +35,11 @@ dependencies {
     side="BOTH"
 ```
 
-Игроку в папку `mods` нужны оба файла: ваш мод и TrodLine.
+The player needs both files in the `mods` folder: your mod and TrodLine.
 
-## 2. Готовый пример
+## 2. A complete example
 
-Моб целиком. Чтобы он пошёл, вызовите `send(место)`.
+A whole mob. To make it walk, call `send(place)`.
 
 ```java
 package com.example;
@@ -63,7 +63,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 public class Courier extends PathfinderMob implements Body {
-    /** Размеры те же, что у EntityType этого моба. */
+    /** The same size as in the EntityType of this mob. */
     private static final MovementProfile PROFILE = MovementProfile.PLAYER.sized(0.6F, 1.8F).running(0.25).usingRoads(false);
 
     private final World world;
@@ -77,7 +77,7 @@ public class Courier extends PathfinderMob implements Body {
         moveControl = new KeysMoveControl(this, () -> keys, PROFILE);
     }
 
-    /** Послать к месту. На бегу цель меняется без остановки. */
+    /** Send it to a place. On the run the target changes without a stop. */
     public void send(BlockPos place) {
         if (way != null && way.aim(this, place)) {
             return;
@@ -87,7 +87,7 @@ public class Courier extends PathfinderMob implements Body {
         search = new Navigator.Request(world, this, place, null, true);
     }
 
-    /** Чем кончился поход. */
+    /** How the walk ended. */
     private void ended(Navigator.Outcome outcome) {
         switch (outcome.reason()) {
             case ARRIVED -> { }
@@ -145,7 +145,7 @@ public class Courier extends PathfinderMob implements Body {
         }
     }
 
-    // Чтобы тело двигалось так, как его видит прогноз
+    // So that the body moves the way the forecast sees it
 
     @Override
     protected float getFlyingSpeed() {
@@ -159,65 +159,65 @@ public class Courier extends PathfinderMob implements Body {
 }
 ```
 
-## 3. Порядок вызовов
+## 3. Order of calls
 
 ```
-Request.tick()  каждый такт ── null ──> ещё ищет, тело стоит
+Request.tick()  every tick ── null ──> still searching, the body stands
       │
-      ├─ Start.refused()   != null ──> отказ, причина в Outcome
-      └─ Start.navigator() != null ──> путь есть
+      ├─ Start.refused()   != null ──> refused, the reason is in Outcome
+      └─ Start.navigator() != null ──> there is a way
                  │
-         Navigator.tick(body) каждый такт ── null ──> идёт
-                 └─ Outcome ──> дошёл или сорвалось
+         Navigator.tick(body) every tick ── null ──> walking
+                 └─ Outcome ──> arrived or failed
 ```
 
-- Всё вызывается на потоке сервера, один раз за такт, до `moveControl`. Для моба это `customServerAiStep`.
-- Один `Request` — один поиск, один `Navigator` — один поход одного тела. После ответа не используйте их снова.
-- `World` создайте один раз на тело и держите: он смотрит на блоки глазами своего профиля.
-- Своих целей движения (`Goal`) и `getNavigation().moveTo` у моба в это время быть не должно: они спорят за те же клавиши.
-- Остановить поход: перестаньте вызывать `tick`, забудьте `Navigator` и вызовите `drive(null)`.
+- Call everything on the server thread, once a tick, before `moveControl`. For a mob that is `customServerAiStep`.
+- One `Request` is one search, one `Navigator` is one walk of one body. Do not use them again after they answer.
+- Create one `World` per body and keep it: it looks at blocks with the eyes of its profile.
+- The mob must have no movement goals (`Goal`) of its own and no `getNavigation().moveTo` at that time: they fight for the same keys.
+- To stop a walk, stop calling `tick`, drop the `Navigator` and call `drive(null)`.
 
-## 4. Входные параметры
+## 4. Input
 
-### 4.1. `Body` — тело, реализуете вы
+### 4.1. `Body`: the body, implemented by you
 
-| Метод | Когда вызывается | Что должен делать |
+| Method | When it is called | What it must do |
 |---|---|---|
-| `LivingEntity entity()` | Постоянно | Вернуть само существо. Движок читает место, скорость, опору. Не `null` |
-| `void drive(Input keys)` | Каждый такт похода | Запомнить клавиши до следующего вызова. `null` — отпустить: поход кончился |
-| `Input keys()` | Каждый такт | Вернуть то, что пришло в последний `drive`, в том числе `null` |
-| `void press(BlockHitResult hit)` | У закрытой двери, калитки, деревянного люка. С `openingDoors(false)` — никогда | Сразу переключить этот блок. Если он не переключился, движок попробует снова, а потом сочтёт ход неудачным |
+| `LivingEntity entity()` | All the time | Return the entity itself. The engine reads its place, speed and footing. Never `null` |
+| `void drive(Input keys)` | Every tick of a walk | Remember the keys until the next call. `null` means let go: the walk is over |
+| `Input keys()` | Every tick | Return what came in the last `drive`, `null` included |
+| `void press(BlockHitResult hit)` | At a shut door, gate or wooden trapdoor. Never with `openingDoors(false)` | Toggle that block at once. If it does not toggle, the engine tries again and then counts the move as failed |
 
 ### 4.2. `new World(level, profile)`
 
-| Параметр | Тип | Значение |
+| Parameter | Type | Meaning |
 |---|---|---|
-| `level` | `Level` | Мир, где тело находится. При смене измерения создайте новый `World` |
-| `profile` | `MovementProfile` | Кто ходит. Без него — игрок |
+| `level` | `Level` | The level the body is in. Create a new `World` when it changes dimension |
+| `profile` | `MovementProfile` | Who walks. A player if left out |
 
-### 4.3. `MovementProfile` — какое тело
+### 4.3. `MovementProfile`: what kind of body
 
-Начните с `MovementProfile.PLAYER` и измените, чем тело отличается. Каждый вызов возвращает новый профиль.
+Start from `MovementProfile.PLAYER` and change what is different. Every call returns a new profile.
 
-| Вызов | Параметр | Единицы и границы | У игрока |
+| Call | Parameter | Units and limits | Player |
 |---|---|---|---|
-| `sized(width, height)` | `width` | Ширина в блоках, больше 0 и до 1. Двери проходит тело до 0,8 | 0,6 |
-| | `height` | Рост в блоках, до 32 | 1,8 |
-| `sized(width, height, minHeight)` | `minHeight` | Наименьший рост, если тело умеет пригнуться. От 0 до `height` | 1,8 |
-| `running(speed)` | `speed` | Блоков за такт на бегу, больше 0 и до 1. Умножьте на 20 — блоки в секунду | 0,2806 |
-| `jumping(height, maxGap)` | `height` | На сколько блоков поднимаются ноги, от 0 до 16 | 1,25 |
-| | `maxGap` | Самый широкий разрыв, который стоит пробовать, от 0 до 16. 0 — не прыгает через разрывы | 4 |
-| `jumping(heights, maxGap)` | `heights` | Список высот, если усилий несколько. На каждый прыжок берётся самое слабое, которого хватает | — |
-| `dropping(maxDrop)` | `maxDrop` | С какой высоты спрыгивает, целые блоки от 0 до 64. Урон от падения — забота вашего моба | 3 |
-| `sprintJumping(on)` | `on` | Прыгать на прямой ради скорости | нет |
-| `clinging(walls, ceiling)` | `walls` | Ходить по стенам и лестницам в любую сторону. Нужен `minHeight` не больше 1 | нет |
-| | `ceiling` | То же по потолку | нет |
-| `openingDoors(doors)` | `doors` | Открывать двери, калитки и деревянные люки на пути и закрывать их за собой. `false` — закрытая дверь считается стеной, `press` не вызывается; через уже открытую тело проходит | да |
-| `usingRoads(roads)` | `roads` | Читать и пополнять память дорог, если её передали в запрос | да |
+| `sized(width, height)` | `width` | Width in blocks, above 0 and up to 1. Doors let through a body up to 0.8 wide | 0.6 |
+| | `height` | Height in blocks, up to 32 | 1.8 |
+| `sized(width, height, minHeight)` | `minHeight` | The lowest height, if the body can crouch. From 0 to `height` | 1.8 |
+| `running(speed)` | `speed` | Blocks per tick at a run, above 0 and up to 1. Multiply by 20 for blocks per second | 0.2806 |
+| `jumping(height, maxGap)` | `height` | How many blocks the feet rise, from 0 to 16 | 1.25 |
+| | `maxGap` | The widest gap worth trying, from 0 to 16. 0 means it does not jump gaps | 4 |
+| `jumping(heights, maxGap)` | `heights` | A list of heights, if there are several strengths. Each jump uses the weakest one that is enough | n/a |
+| `dropping(maxDrop)` | `maxDrop` | The highest drop it takes, whole blocks from 0 to 64. Fall damage is up to your mob | 3 |
+| `sprintJumping(on)` | `on` | Jump on a straight run for speed | no |
+| `clinging(walls, ceiling)` | `walls` | Walk on walls and ladders in any direction. Needs a `minHeight` of 1 or less | no |
+| | `ceiling` | The same for ceilings | no |
+| `openingDoors(doors)` | `doors` | Open doors, gates and wooden trapdoors on the way and close them behind. With `false` a shut door is a wall and `press` is never called; the body still passes an open one | yes |
+| `usingRoads(roads)` | `roads` | Read and add to the memory of roads, if one is given to the request | yes |
 
-Каждый лишний блок `maxGap`, каждое усилие прыжка и ходьба по стенам удорожают поиск. Берите столько, сколько телу нужно.
+Every extra block of `maxGap`, every jump strength and walking on walls make the search dearer. Take only what the body needs.
 
-### 4.4. `Navigator.Request` — попросить путь
+### 4.4. `Navigator.Request`: ask for a way
 
 ```java
 new Navigator.Request(world, body, target, roads, allowGaps)
@@ -225,136 +225,136 @@ new Navigator.Request(world, from, target, roads, allowGaps, needsReturn)
 new Navigator.Request(world, from, destinations, roads, allowGaps, needsReturn)
 ```
 
-| Параметр | Тип | Значение |
+| Parameter | Type | Meaning |
 |---|---|---|
-| `world` | `World` | Мир с профилем этого тела |
-| `body` | `Body` | Искать от места, где тело сейчас, в том числе со стены и потолка. Обычный выбор |
-| `from` | `BlockPos` | Искать от клетки, где стоят ноги. Вместо `body`: для проверки без тела |
-| `target` | `BlockPos` | Клетка, где окажутся **ноги**, а не блок под ними. Место может быть непригодным — возьмите `world.foothold(target)` |
-| `destinations` | `List<BlockPos>` | Несколько годных целей, непустой список. Путь ведёт к той, до которой быстрее; куда именно — `navigator.target()` |
-| `roads` | `Roads` | Память дорог или `null`, если она не нужна |
-| `allowGaps` | `boolean` | `true` — можно прыгать через разрывы. `false` — только по связанной земле |
-| `needsReturn` | `boolean` | `true` — согласиться, только если от цели есть путь обратно к `from` |
+| `world` | `World` | The world with the profile of this body |
+| `body` | `Body` | Search from where the body is now, a wall or a ceiling included. The usual choice |
+| `from` | `BlockPos` | Search from the cell the feet are in. Instead of `body`: for a check without a body |
+| `target` | `BlockPos` | The cell the **feet** will be in, not the block under them. The place may be unfit: take `world.foothold(target)` |
+| `destinations` | `List<BlockPos>` | Several good targets, a list that is not empty. The way leads to the quickest one; which one is in `navigator.target()` |
+| `roads` | `Roads` | The memory of roads, or `null` if you do not need it |
+| `allowGaps` | `boolean` | `true`: gaps may be jumped. `false`: connected ground only |
+| `needsReturn` | `boolean` | `true`: agree only if there is a way back from the target to `from` |
 
-`request.tick()` возвращает `null`, пока ищет. За такт поиск занимает до 4 мс, с пятого такта ожидания до 8 мс.
+`request.tick()` returns `null` while it searches. The search takes up to 4 ms of a tick, and up to 8 ms from the fifth tick of waiting.
 
-Ответ сразу, без ожидания: `Navigator.start(world, from, target)`, с дорогами и `allowGaps` — `Navigator.start(world, from, target, roads, allowGaps)`, с путём обратно — `Navigator.workTrip(…)`. Эти вызовы держат сервер до конца поиска. Для далёкой цели берите `Request`.
+For an answer at once: `Navigator.start(world, from, target)`; with roads and `allowGaps`, `Navigator.start(world, from, target, roads, allowGaps)`; with a way back, `Navigator.workTrip(…)`. These calls hold the server until the search ends. For a far target use `Request`.
 
-### 4.5. `Navigator` — вести
+### 4.5. `Navigator`: lead the body
 
-| Вызов | Параметры | Возвращает |
+| Call | Parameters | Returns |
 |---|---|---|
-| `tick(body)` | То же тело, для которого искали | `null` — идёт; `Outcome` — конец |
-| `aim(body, place)` | `place` — новая клетка ног | `true` — принято или цель та же. `false` — ещё ищет к прежней новой цели или путь уже кончается: повторите в следующий такт или создайте новый `Request` |
-| `refusal()` | | Почему к последней цели `aim` нет пути, или `null`. Тело при этом идёт к прежней |
-| `target()` | | Куда идёт сейчас |
-| `foreseenTicks()` | | За сколько тактов дойдёт, считая от начала похода |
-| `course()` | | Точки пути впереди, по одной на такт. Для отрисовки |
-| `dropped()` | | Часть пути, от которой отказались из-за перемен в блоках |
-| `clearance(i)` | Номер отрезка из `segments()` | Наименьшая высота на нём, в блоках |
+| `tick(body)` | The same body the way was found for | `null`: walking; `Outcome`: the end |
+| `aim(body, place)` | `place`: the new cell for the feet | `true`: accepted, or the target is the same. `false`: still searching for the previous new target, or the way is about to end; repeat on the next tick or create a new `Request` |
+| `refusal()` | | Why there is no way to the last target given to `aim`, or `null`. The body goes on to the previous one meanwhile |
+| `target()` | | Where it is going now |
+| `foreseenTicks()` | | How many ticks the walk will take, counted from its start |
+| `course()` | | Points of the way ahead, one per tick. For drawing |
+| `dropped()` | | The part of the way given up because blocks changed |
+| `clearance(i)` | The number of a segment in `segments()` | The least height along it, in blocks |
 
-### 4.6. `KeysMoveControl` — клавиши для моба
+### 4.6. `KeysMoveControl`: keys for a mob
 
-`new KeysMoveControl(mob, keys, profile)` ставится в поле `moveControl`.
+`new KeysMoveControl(mob, keys, profile)` goes into the `moveControl` field.
 
-| Параметр | Тип | Значение |
+| Parameter | Type | Meaning |
 |---|---|---|
-| `mob` | `Mob` | Моб, которого двигать |
-| `keys` | `Supplier<Input>` | Откуда брать клавиши: `() -> keys`. `null` — моб ходит обычным образом |
-| `profile` | `MovementProfile` | Тот же, что у `World`. Без него — игрок |
+| `mob` | `Mob` | The mob to move |
+| `keys` | `Supplier<Input>` | Where to take the keys from: `() -> keys`. With `null` the mob moves as usual |
+| `profile` | `MovementProfile` | The same as in `World`. A player if left out |
 
-### 4.7. `Roads` — память дорог, по желанию
+### 4.7. `Roads`: the memory of roads, optional
 
-`Roads.of(serverLevel, name)`: `serverLevel` — мир сервера, `name` — имя файла памяти, своё для каждого вида тел, например `yourmod_courier`. Пройденные дороги сохраняются вместе с миром и берутся снова, если путь по ним не дольше.
+`Roads.of(serverLevel, name)`: `serverLevel` is the server level, `name` is the name of the memory file, one for each kind of body, such as `yourmod_courier`. Roads that were walked are saved with the world and used again when the way along them is no longer.
 
-## 5. Что приходит в тело: `Input`
+## 5. What comes to the body: `Input`
 
-`KeysMoveControl` исполняет всё, кроме позы. Разбирать поля нужно, если вы двигаете тело сами.
+`KeysMoveControl` does everything but the posture. Read the fields yourself only if you move the body on your own.
 
-| Поле | Значение |
+| Field | Meaning |
 |---|---|
-| `forward`, `strafe` | Вперёд 1, назад −1; влево 1, вправо −1; 0 — не нажато |
-| `yaw` | Поворот в градусах, как в игре: 0 — юг, 90 — запад |
-| `jump`, `sprint`, `sneak` | Прыжок, бег, крадучись |
-| `room` | Сколько места по высоте в этот такт. Примите позу не выше. 0 — поза одна |
-| `leap` | Усилие прыжка. Готовое число даёт `keys.jump(profile)` |
-| `grip` | Держится за стену или потолок: `support` — сторона опоры, `motion` — сдвиг за такт. На земле `null` |
+| `forward`, `strafe` | Forward 1, back −1; left 1, right −1; 0 is not pressed |
+| `yaw` | The facing in degrees, as in the game: 0 is south, 90 is west |
+| `jump`, `sprint`, `sneak` | Jump, sprint, sneak |
+| `room` | How much height there is on this tick. Take a posture no higher. 0: only one posture |
+| `leap` | The strength of the jump. `keys.jump(profile)` gives the ready number |
+| `grip` | Holding on to a wall or a ceiling: `support` is the side of the support, `motion` is the move for this tick. `null` on the ground |
 
-**Поза.** Если `minHeight` меньше роста, меняйте размеры моба под `room`: сохраните высоту в `drive`, верните её из `getDefaultDimensions` и вызовите `refreshDimensions()`. Иначе тело упрётся в низкий проход, который движок считает проходимым. Чтобы размер совпал у клиента, передавайте его через `SynchedEntityData`.
+**Posture.** If `minHeight` is less than the height, change the size of the mob to fit `room`: keep the height in `drive`, return it from `getDefaultDimensions` and call `refreshDimensions()`. Otherwise the body gets stuck at a low passage the engine takes for passable. To have the same size on the client, send it through `SynchedEntityData`.
 
-## 6. Ошибки
+## 6. Errors
 
-### 6.1. Причины отказа: `Outcome`
+### 6.1. Reasons for a refusal: `Outcome`
 
-`Outcome` приходит из двух мест: `Start.refused()` (не вышел в путь) и `Navigator.tick` (кончил поход).
+An `Outcome` comes from two places: `Start.refused()` (never set out) and `Navigator.tick` (the walk ended).
 
-| Поле | Значение |
+| Field | Meaning |
 |---|---|
-| `reason()` | Код из таблицы. По нему принимайте решение |
-| `message()` | То же словами, по-английски, с координатами и препятствием. Для лога и человека, не разбирайте программой |
-| `ok()` | `true` только при `ARRIVED` |
+| `reason()` | A code from the table below. Decide by it |
+| `message()` | The same in English words, with coordinates and the obstacle. For a log or a person, not to be parsed |
+| `ok()` | `true` only for `ARRIVED` |
 
-| `reason()` | Когда | Что случилось | Что делать |
+| `reason()` | When | What happened | What to do |
 |---|---|---|---|
-| `ARRIVED` | В конце | Тело у цели | Ничего, это успех. На стене или потолке тело продолжает держаться: отпустить — `drive(null)` |
-| `NOT_LOADED` | До выхода | Цель в незагруженном чанке. Движок чанков не грузит | Идти к ближайшему загруженному месту в ту сторону или ждать |
-| `NOT_A_PLACE` | До выхода | На цели нельзя стоять: нет опоры, мало места, там лава или вода | Взять `world.foothold(target)`. Если он `null`, выбрать другую цель |
-| `ENCLOSED` | До выхода | Цель в маленькой комнате, закрытой со всех сторон | Не повторять, пока блоки не изменятся |
-| `NO_WAY` | До выхода и в пути | Осмотрено всё, куда тело может дойти, цели там нет. В `message()` ближайшая точка и препятствие | Не повторять сразу. Другая цель, мост или профиль сильнее |
-| `SEARCH_LIMIT` | До выхода и в пути | Поиск упёрся в предел 30 000 мест. Путь может существовать | Идти к промежуточной цели ближе |
-| `UNSAFE` | До выхода и в пути | Путь на вид есть, но в прогнозе тело срывается на одном из ходов | Другая цель или другой подход к ней |
-| `NO_RETURN` | До выхода | Дойти можно, вернуться нельзя. Бывает только с `needsReturn` | Не ходить или спросить с `needsReturn = false` |
-| `STUCK` | В пути | Ход не удался или блоки изменились, и новые пути дважды ничего не дали | Подождать секунду и спросить заново. Неудачный ход 5 минут исключён из поиска |
-| `SEAT` | В пути | Лодка или вагонетка не выпускает тело или сажает его снова и снова | Убрать её или обойти |
-| `NO_FOOTING` | В пути | После высадки под телом нет твёрдой опоры | Дождаться, пока тело окажется на земле, и спросить заново |
-| `OUT_OF_WORLD` | В пути | Тело упало ниже мира | Поход окончен |
+| `ARRIVED` | At the end | The body is at the target | Nothing, this is success. On a wall or a ceiling the body keeps holding on; to let go, call `drive(null)` |
+| `NOT_LOADED` | Before it sets out | The target is in a chunk that is not loaded. The engine loads none | Go to the nearest loaded place that way, or wait |
+| `NOT_A_PLACE` | Before it sets out | The body cannot stand at the target: no footing, too little room, lava or water | Take `world.foothold(target)`. If it is `null`, choose another target |
+| `ENCLOSED` | Before it sets out | The target is in a small room closed on every side | Do not repeat until blocks change |
+| `NO_WAY` | Before it sets out and midway | Everything the body can reach was looked at, and the target is not there. `message()` has the nearest point and the obstacle | Do not repeat at once. Another target, a bridge or a stronger profile |
+| `SEARCH_LIMIT` | Before it sets out and midway | The search hit its limit of 30,000 places. There may be a way | Go to a nearer target in between |
+| `UNSAFE` | Before it sets out and midway | There seems to be a way, but in the forecast the body fails one of its moves | Another target, or another approach to it |
+| `NO_RETURN` | Before it sets out | The target can be reached, but there is no way back. Only with `needsReturn` | Do not go, or ask with `needsReturn = false` |
+| `STUCK` | Midway | A move failed or blocks changed, and new ways got it nowhere twice | Wait a second and ask again. The failed move is left out of searches for 5 minutes |
+| `SEAT` | Midway | A boat or a minecart does not let the body out, or keeps taking it in | Remove it or go around |
+| `NO_FOOTING` | Midway | After getting out of a seat there is nothing firm under the body | Wait until the body is on the ground and ask again |
+| `OUT_OF_WORLD` | Midway | The body fell below the world | The walk is over |
 
-«В пути» причины поиска приходят, когда путь сломался и новый искался с полдороги. После отказа в пути движок сам вызывает `drive(null)`, тело свободно.
+The reasons of a search come midway when the way broke and a new one was looked for from there. After a refusal midway the engine calls `drive(null)` itself, and the body is free.
 
-Не спрашивайте тот же путь каждый такт после отказа: полный поиск дорог. Пауза в 10–20 тактов незаметна.
+Do not ask for the same way every tick after a refusal: a full search is dear. A pause of 10 to 20 ticks goes unnoticed.
 
-Мелкие перемены до вас не доходят: исчез пол, выросла стена, захлопнулась дверь — движок сам ищет обход на бегу. Число обходов есть в `message()`.
+Small changes never reach you: the floor vanished, a wall appeared, a door slammed shut. The engine looks for a way around on the run. `message()` says how many times it did.
 
-### 6.2. Исключения
+### 6.2. Exceptions
 
-Это ошибки в коде, а не в пути. Все `IllegalArgumentException` бросает `MovementProfile`.
+These are mistakes in code, not in the way. Every `IllegalArgumentException` is thrown by `MovementProfile`.
 
-| Текст | Причина |
+| Text | Cause |
 |---|---|
-| `Invalid body dimensions or movement limits` | Ширина, рост, скорость, `maxGap` или `maxDrop` вне границ из 4.3 |
-| `A body needs a jump, from 0 to 16 blocks high` | Пустой список прыжков или высота вне границ |
-| `A body on a wall or a ceiling must fit into one cell` | Включены стены или потолок, а `minHeight` больше 1. Вызовите `sized` раньше `clinging` |
-| `NoSuchElementException` | В `Request` передан пустой список `destinations` |
+| `Invalid body dimensions or movement limits` | Width, height, speed, `maxGap` or `maxDrop` is outside the limits in 4.3 |
+| `A body needs a jump, from 0 to 16 blocks high` | An empty list of jumps, or a height outside the limits |
+| `A body on a wall or a ceiling must fit into one cell` | Walls or ceilings are on and `minHeight` is above 1. Call `sized` before `clinging` |
+| `NoSuchElementException` | An empty list of `destinations` was given to `Request` |
 
-## 7. Если ходит не так
+## 7. If it walks wrong
 
-| Что видно | Причина |
+| What you see | Cause |
 |---|---|
-| Моб стоит, ошибок нет | `moveControl` не заменён, или `tick` не вызывается каждый такт |
-| Медленно поворачивает в прыжке, не долетает | Нет `getFlyingSpeed` из примера |
-| Частые `STUCK`, скорость не та | Профиль в `World` и `KeysMoveControl` разный, или размеры `EntityType` не совпадают с `sized` |
-| Срывается с краёв | Нет `maybeBackOffFromEdge` из примера |
-| Стоит перед дверью | `press` не переключает блок |
-| Застревает в низком проходе | Не меняется поза по `room` |
-| Дёргается | Работают свои цели движения моба |
-| Подолгу думает | Далёкая цель при большом `maxGap` или ходьбе по стенам. Давайте цели ближе |
+| The mob stands still with no errors | `moveControl` was not replaced, or `tick` is not called every tick |
+| It turns slowly in a jump and falls short | No `getFlyingSpeed` from the example |
+| `STUCK` often, wrong speed | Different profiles in `World` and `KeysMoveControl`, or the size in `EntityType` does not match `sized` |
+| It falls off edges | No `maybeBackOffFromEdge` from the example |
+| It stands before a door | `press` does not toggle the block |
+| It gets stuck in a low passage | The posture does not follow `room` |
+| It jerks | The mob's own movement goals are running |
+| It thinks for a long time | A far target with a large `maxGap` or walking on walls. Give nearer targets |
 
-`-Dtrodline.profile=true` в аргументах JVM пишет в лог время каждого куска поиска. Ход похода виден в логе по метке `[nav]`.
+`-Dtrodline.profile=true` in the JVM arguments logs the time of every piece of a search. The course of a walk is in the log under `[nav]`.
 
-## 8. Границы
+## 8. Limits
 
-- Прогноз считает обычные свойства существа: притяжение 0,08 и шаг 0,6 блока. Зелья, чары и моды, которые их меняют, он не видит.
-- Двери открывает только с флагом `openingDoors`, по умолчанию он включён. Железные двери и люки, поршни, кнопки и лифты движок не открывает.
-- Заборы и стенки выше прыжка обходит, на одиночный столб забора запрыгнуть может.
-- Цель должна быть местом, где стоят или держатся. Через воду тело плывёт, но послать его в воду нельзя.
+- The forecast counts on the usual attributes of an entity: gravity 0.08 and a step of 0.6 of a block. It does not see potions, enchantments and mods that change them.
+- It opens doors only with `openingDoors`, which is on by default. It does not open iron doors and trapdoors, and does not use pistons, buttons or lifts.
+- It goes around fences and walls higher than its jump, but may jump onto a single fence post.
+- The target must be a place to stand or hold on to. The body swims through water but cannot be sent into it.
 
-## 9. Памятка агенту
+## 9. Checklist
 
-1. Реализуй `Body` на самом мобе по примеру из раздела 2, не упрощая его.
-2. Профиль — одна константа. Передай её в `World`, `KeysMoveControl` и `getFlyingSpeed`; размеры `EntityType` те же.
-3. Перед запросом: `level.isLoaded(target)`, затем `world.foothold(target)`.
-4. Далёкая цель — `Request.tick()`, не `Navigator.start`.
-5. Движущаяся цель — `aim`, не новый `Request` каждый такт.
-6. Решай по `reason()`. Текст `message()` может измениться.
-7. После отказа ставь паузу. `NO_WAY`, `ENCLOSED` и `NOT_A_PLACE` без перемен в мире повторятся.
-8. Не меняй положение и скорость тела сам, пока поход идёт.
+1. Implement `Body` on the mob itself, following the example in section 2 without simplifying it.
+2. Keep the profile in one constant. Give it to `World`, `KeysMoveControl` and `getFlyingSpeed`; use the same size in `EntityType`.
+3. Before a request: `level.isLoaded(target)`, then `world.foothold(target)`.
+4. For a far target use `Request.tick()`, not `Navigator.start`.
+5. For a moving target use `aim`, not a new `Request` every tick.
+6. Decide by `reason()`. The text of `message()` may change.
+7. Pause after a refusal. `NO_WAY`, `ENCLOSED` and `NOT_A_PLACE` repeat until the world changes.
+8. Do not change the place or the speed of the body yourself while a walk is on.
