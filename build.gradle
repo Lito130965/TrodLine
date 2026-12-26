@@ -4,7 +4,7 @@ plugins {
 }
 
 version = trodline_version
-group = 'dev.lito'
+group = 'io.github.lito130965'
 
 base {
     archivesName = 'trodline'

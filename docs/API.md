@@ -1,6 +1,6 @@
 # TrodLine: подключение и API
 
-Версия 0.2.0, Minecraft 1.21.1, NeoForge 21.1.200 и новее, Java 21. Пакет `dev.lito.trodline`, идентификатор мода `trodline`.
+Версия 0.2.0, Minecraft 1.21.1, NeoForge 21.1.200 и новее, Java 21. Пакет `io.github.lito130965.trodline`, идентификатор мода `trodline`.
 
 TrodLine находит путь и проводит по нему живое существо клавишами игрока: бег, прыжки, лестницы, вода, двери, а если разрешить — стены и потолок.
 
@@ -44,13 +44,13 @@ dependencies {
 ```java
 package com.example;
 
-import dev.lito.trodline.Body;
-import dev.lito.trodline.Input;
-import dev.lito.trodline.KeysMoveControl;
-import dev.lito.trodline.MovementProfile;
-import dev.lito.trodline.Navigator;
-import dev.lito.trodline.Physics;
-import dev.lito.trodline.World;
+import io.github.lito130965.trodline.Body;
+import io.github.lito130965.trodline.Input;
+import io.github.lito130965.trodline.KeysMoveControl;
+import io.github.lito130965.trodline.MovementProfile;
+import io.github.lito130965.trodline.Navigator;
+import io.github.lito130965.trodline.Physics;
+import io.github.lito130965.trodline.World;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
