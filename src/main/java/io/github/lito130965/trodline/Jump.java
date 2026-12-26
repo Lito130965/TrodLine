@@ -111,10 +111,10 @@ record Jump(Input first, int ticks) {
 
     /** The same for a jump not begun: the ground gives the push of its last step and the leap of a sprint. */
     static boolean canReach(World world, Physics.State start, BlockPos goal, double floor, boolean sprint, float leap) {
-        float friction = world.friction(start.x, start.y, start.z);
+        float friction = world.friction(start.soleX, start.y, start.soleZ);
         double speed = Math.hypot(start.vx, start.vz) + (sprint ? Physics.SPRINT_JUMP_BOOST : 0)
                 + start.body.groundSpeed(sprint) * Physics.groundPush(friction);
-        double vy = leap * world.jumpFactor(start.x, start.y, start.z);
+        double vy = leap * world.jumpFactor(start.soleX, start.y, start.soleZ);
         return glides(start.body, toStand(start, goal, floor) - speed, speed * friction * Physics.AIR_FRICTION, start.y + vy,
                 (vy - Physics.GRAVITY) * Physics.DRAG_Y, floor);
     }
@@ -205,7 +205,7 @@ record Jump(Input first, int ticks) {
         int most = longest(start.body);
         for (int tick = 2; tick <= most; tick++) {
             double previousY = s.y;
-            Physics.step(s, steer(s, goal), world);
+            Physics.step(s, land(world, s, goal, floor), world);
             if (!world.safeInFlight(s)) {
                 return 0;
             }
@@ -273,6 +273,14 @@ record Jump(Input first, int ticks) {
     static Input launch(Physics.State s, BlockPos goal, boolean sprint, float leap) {
         float yaw = yaw(s, goal);
         return (sprint ? Input.sprint(yaw) : Input.walk(yaw)).jumping(leap);
+    }
+
+    /** Steers, and comes down on slime sneaking, as a player does: slime throws anyone else back up. */
+    static Input land(World world, Physics.State s, BlockPos goal, double floor) {
+        Input keys = steer(s, goal);
+        boolean down = s.vy < 0 && s.y + s.vy <= floor;
+        return down && world.springy(goal.getX() + 0.5, floor, goal.getZ() + 0.5)
+                ? new Input(keys.forward(), keys.strafe(), keys.yaw(), false, false, true) : keys;
     }
 
     static Input steer(Physics.State s, BlockPos goal) {

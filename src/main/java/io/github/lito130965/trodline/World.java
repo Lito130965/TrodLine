@@ -126,6 +126,17 @@ public final class World implements Physics.Terrain {
         if (full(below)) {
             return below;
         }
+        BlockPos nearest = holder(x, y, z);
+        return nearest == null ? below : nearest.atY(below.getY());
+    }
+
+    @Override
+    public boolean holds(double x, double y, double z) {
+        return full(BlockPos.containing(x, y - HALF_DOWN, z)) || holder(x, y, z) != null;
+    }
+
+    /** Of the blocks the soles touch, the one nearest to the body's middle. */
+    private BlockPos holder(double x, double y, double z) {
         double half = profile().halfWidth();
         AABB soles = new AABB(x - half, y - SOLE, z - half, x + half, y, z + half);
         BlockPos nearest = null;
@@ -138,7 +149,7 @@ public final class World implements Physics.Terrain {
                 nearest = pos.immutable();
             }
         }
-        return nearest == null ? below : nearest.atY(below.getY());
+        return nearest;
     }
 
     private static final double HALF_DOWN = 0.500001;
@@ -178,6 +189,11 @@ public final class World implements Physics.Terrain {
     /** Water, or a block that slows: then what is under it does not matter. */
     private static boolean slowsByItself(BlockState here) {
         return here.getBlock().getSpeedFactor() != 1.0F || here.is(net.minecraft.world.level.block.Blocks.WATER) || here.is(net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN);
+    }
+
+    @Override
+    public boolean springy(double x, double y, double z) {
+        return state(under(x, y, z)).getBlock() instanceof net.minecraft.world.level.block.SlimeBlock;
     }
 
     @Override

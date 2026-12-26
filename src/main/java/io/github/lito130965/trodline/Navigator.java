@@ -210,7 +210,12 @@ public final class Navigator {
         private final BlockPos returnTo;
         private final Roads roads;
         private final boolean allowGaps;
-        private final Planner planner;
+        private Planner planner;
+        /** Moves the caller has found not to hold: no search of this request takes them. */
+        private final Map<Spot, List<Planner.Step>> leftOut = new HashMap<>();
+        /** Slices of work so far: between two of them the world goes on. */
+        private int slices;
+        private boolean anew;
         private Planner.Search search;
         private Route best;
         private Route outbound;
@@ -252,6 +257,28 @@ public final class Navigator {
             this.allowGaps = allowGaps;
             planner = new Planner(world, allowGaps, this.roads);
             begin(from, this.destinations);
+        }
+
+        void leaveOut(Spot at, Planner.Step move) {
+            leftOut.computeIfAbsent(at, k -> new ArrayList<>()).add(move);
+            planner.reject(at, move);
+        }
+
+        /**
+         * A search remembers the blocks it has seen. When one went meanwhile, every way it finds may lead over the hole and
+         * fail in the model, so it looks at everything once more before it refuses.
+         */
+        private boolean startsAnew() {
+            if (anew || slices <= 1) {
+                return false;
+            }
+            anew = true;
+            planner = new Planner(world, allowGaps, roads);
+            leftOut.forEach((at, moves) -> moves.forEach(move -> planner.reject(at, move)));
+            outbound = null;
+            target = destinations.getFirst();
+            begin(from, destinations);
+            return true;
         }
 
         private void begin(Spot start, List<BlockPos> goals) {
@@ -328,7 +355,8 @@ public final class Navigator {
             return result;
         }
 
-        private Start advance(Planner.Budget budget) {
+        Start advance(Planner.Budget budget) {
+            slices++;
             if (!world.loaded(target)) {
                 return new Start(null, new Outcome(Reason.NOT_LOADED, target.toShortString() + " is in a chunk that is not loaded"));
             }
@@ -389,6 +417,9 @@ public final class Navigator {
                         search = planner.new Search(start, goals, true);
                         continue;
                     }
+                }
+                if (best == null && failure != null && startsAnew()) {
+                    continue;
                 }
                 if (best == null) {
                     String nearest = plan.steps().isEmpty() ? "" : "; the nearest it can get is " + plan.steps().getLast().to().toShortString();
@@ -617,7 +648,7 @@ public final class Navigator {
     private void turnFrom(Body body) {
         turnAt = joint(body, stepUnderWay(body), steps.size() - 1, turnLead);
         ahead = request(steps.get(turnAt).spot());
-        exact.forEach((from, moves) -> moves.forEach(move -> ahead.planner.reject(from, move)));
+        exact.forEach((from, moves) -> moves.forEach(move -> ahead.leaveOut(from, move)));
     }
 
     /** The speed asked for and not yet taken on, else 0. */
@@ -677,7 +708,7 @@ public final class Navigator {
             // Looked for at the speed before.
             rest = null;
             ahead = request(steps.get(turnAt == NOWHERE ? steps.size() - 1 : turnAt).spot());
-            exact.forEach((from, moves) -> moves.forEach(move -> ahead.planner.reject(from, move)));
+            exact.forEach((from, moves) -> moves.forEach(move -> ahead.leaveOut(from, move)));
         }
         return null;
     }
@@ -919,7 +950,7 @@ public final class Navigator {
         lost = false;
         turnAt = NOWHERE;
         ahead = request(spot);
-        exact.forEach((from, moves) -> moves.forEach(move -> ahead.planner.reject(from, move)));
+        exact.forEach((from, moves) -> moves.forEach(move -> ahead.leaveOut(from, move)));
     }
 
     /** The first foothold far enough before the body for a search to end in time, else the last whole one. */
@@ -1101,7 +1132,7 @@ public final class Navigator {
         spare = route;
         spareFrom = routeStart;
         pending = request(routeStart);
-        exact.forEach((from, moves) -> moves.forEach(move -> pending.planner.reject(from, move)));
+        exact.forEach((from, moves) -> moves.forEach(move -> pending.leaveOut(from, move)));
         idle(body);
         return false;
     }
@@ -1333,7 +1364,7 @@ public final class Navigator {
                     if (!s.onGround) {
                         // An earlier hop can still be in flight at +0.42, inside START_SLACK.
                         // A takeoff we have not issued cannot have missed its landing yet.
-                        return leftGround ? Jump.steer(s, goal) : Input.still(yaw);
+                        return leftGround ? Jump.land(terrain, s, goal, terrain.floor(goal)) : Input.still(yaw);
                     }
                     if (leftGround) {
                         if (!terrain.canLand(goal) || !Jump.landed(s, goal, terrain.floor(goal))) {
@@ -1368,7 +1399,7 @@ public final class Navigator {
         /** On along the line. A shoulder caught on a post beside it would hold the body there: it goes sideways first. */
         private static Input run(Physics.State s, Segment seg, float yaw, double left, World terrain) {
             Input keys = stride(s, seg, yaw, left, terrain);
-            if (!s.onGround || terrain.friction(s.x, s.y, s.z) <= Physics.FRICTION || !slidesOff(s, keys, COAST, terrain)) {
+            if (!s.onGround || terrain.friction(s.soleX, s.y, s.soleZ) <= Physics.FRICTION || !slidesOff(s, keys, COAST, terrain)) {
                 return keys;
             }
             Input back = Input.sprint(ontoLine(s, seg, terrain));
@@ -1388,7 +1419,8 @@ public final class Navigator {
             Physics.State c = s.copy();
             for (int t = 0; t < ticks; t++) {
                 Physics.step(c, keys, terrain);
-                if (!c.onGround) {
+                // Slime throws a body up a hair on every other tick, and that is no fall.
+                if (!c.onGround && c.y < s.y) {
                     return true;
                 }
             }
@@ -1398,7 +1430,7 @@ public final class Navigator {
         /** Turned aside by so much that it comes to rest on the line, with what it still slides counted in. */
         private static float ontoLine(Physics.State s, Segment seg, World terrain) {
             Vec3 along = seg.to().subtract(seg.from()).multiply(1, 0, 1).normalize();
-            float friction = terrain.friction(s.x, s.y, s.z);
+            float friction = terrain.friction(s.soleX, s.y, s.soleZ);
             double off = (s.z - seg.from().z) * along.x - (s.x - seg.from().x) * along.z;
             double drift = (s.vz * along.x - s.vx * along.z) / (1 - friction * Physics.AIR_FRICTION);
             double push = Physics.INPUT_SCALE * s.body.groundSpeed(true) * Physics.groundPush(friction);
@@ -1431,7 +1463,7 @@ public final class Navigator {
             double off = (s.z - seg.from().z) * along.x - (s.x - seg.from().x) * along.z;
             double drift = s.vz * along.x - s.vx * along.z;
             double push = Physics.INPUT_SCALE * (s.onGround
-                    ? s.body.groundSpeed(true) * Physics.groundPush(terrain.friction(s.x, s.y, s.z)) : s.body.airSpeed(true));
+                    ? s.body.groundSpeed(true) * Physics.groundPush(terrain.friction(s.soleX, s.y, s.soleZ)) : s.body.airSpeed(true));
             double aside = Mth.clamp(-(off + drift) / push, -1, 1);
             double ahead = Math.sqrt(1 - aside * aside);
             return Planner.yaw(along.x * ahead - along.z * aside, along.z * ahead + along.x * aside);
@@ -1735,6 +1767,12 @@ public final class Navigator {
         s.vy = v.y;
         s.vz = v.z;
         s.horizontalCollision = body.entity().horizontalCollision;
+        if (s.onGround && !world.holds(s.x, s.y, s.z)) {
+            body.entity().mainSupportingBlockPos.ifPresent(left -> {
+                s.soleX = left.getX() + 0.5;
+                s.soleZ = left.getZ() + 0.5;
+            });
+        }
         return s;
     }
 

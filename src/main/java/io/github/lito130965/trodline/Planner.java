@@ -543,9 +543,15 @@ public final class Planner {
         return moves;
     }
 
+    /** Slime lets a body go this many times slower: 0.088 of a block a tick where it runs 0.28. */
+    private static final double SPRINGY = 3.2;
+
     /** The steady speed on a slowing block follows v = acceleration + drag * speedFactor * v.
      * The full forecast also includes the inertia brought onto and off the block. */
     private double slowdown(BlockPos at, double floor) {
+        if (world.springy(at.getX() + 0.5, floor, at.getZ() + 0.5)) {
+            return SPRINGY;
+        }
         double factor = world.speedFactor(at.getX() + 0.5, floor, at.getZ() + 0.5);
         double drag = Physics.FRICTION * Physics.AIR_FRICTION;
         return Math.max(1, (1 - drag * factor) / (1 - drag));

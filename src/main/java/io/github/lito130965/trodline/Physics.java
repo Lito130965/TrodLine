@@ -57,6 +57,11 @@ public final class Physics {
             return false;
         }
 
+        /** Whether the soles of a body here rest on a block, if only by a corner. */
+        default boolean holds(double x, double y, double z) {
+            return true;
+        }
+
         /** The friction of the block under a body standing here (0.6 for most, 0.98 for ice). */
         default float friction(double x, double y, double z) {
             return FRICTION;
@@ -70,6 +75,11 @@ public final class Physics {
         /** The same for a body that no block holds: it counts only what is right under its middle. */
         default float speedFactorInAir(double x, double y, double z) {
             return speedFactor(x, y, z);
+        }
+
+        /** Whether the block under a body standing here throws it back up and holds its feet, as slime does. */
+        default boolean springy(double x, double y, double z) {
+            return false;
         }
 
         /** How high the block here lets a body jump (honey 0.5; most 1). */
@@ -88,6 +98,11 @@ public final class Physics {
         public boolean onGround;
         public boolean horizontalCollision;
         int jumpDelay;
+        /**
+         * Where the block that holds it is looked for. On the tick a body walks off an edge the game still counts it as
+         * standing on what it has left, so that ice, soul sand and honey have their say in the jump it begins there.
+         */
+        double soleX, soleZ;
         final MovementProfile body;
         /** How high it is now, by the posture it has taken for the tick. */
         double height;
@@ -102,6 +117,8 @@ public final class Physics {
             this.x = x;
             this.y = y;
             this.z = z;
+            this.soleX = x;
+            this.soleZ = z;
             this.onGround = onGround;
         }
 
@@ -124,6 +141,8 @@ public final class Physics {
             s.vz = vz;
             s.horizontalCollision = horizontalCollision;
             s.jumpDelay = jumpDelay;
+            s.soleX = soleX;
+            s.soleZ = soleZ;
             return s;
         }
 
@@ -208,7 +227,7 @@ public final class Physics {
             takeOff(s, in, terrain);
         }
         // In the air there is no block to ask.
-        float friction = s.onGround ? terrain.friction(s.x, s.y, s.z) : 1F;
+        float friction = s.onGround ? terrain.friction(s.soleX, s.y, s.soleZ) : 1F;
         float drag = friction * AIR_FRICTION;
         float speed = s.onGround ? s.body.groundSpeed(sprinting, (float) s.height) * groundPush(friction) : s.body.airSpeed(sprinting);
         push(s, in, speed);
@@ -246,7 +265,7 @@ public final class Physics {
         if (s.jumpDelay > 0) {
             return;
         }
-        s.vy = in.jump(s.body) * terrain.jumpFactor(s.x, s.y, s.z);
+        s.vy = in.jump(s.body) * terrain.jumpFactor(s.soleX, s.y, s.soleZ);
         if (in.sprinting()) {
             float f = in.yaw() * (float) (Math.PI / 180.0);
             s.vx += -Mth.sin(f) * SPRINT_JUMP_BOOST;
@@ -342,6 +361,11 @@ public final class Physics {
         s.z += got.z;
         s.horizontalCollision = hitX || hitZ;
         s.onGround = hitY && want.y < 0;
+        if (s.onGround) {
+            boolean held = terrain.holds(s.x, s.y, s.z);
+            s.soleX = held ? s.x : s.x - got.x;
+            s.soleZ = held ? s.z : s.z - got.z;
+        }
         // A body that was dry looks for water once more where it has come to, and the current takes it on this very tick.
         Water water = entering == null ? null : entering.immersion(s);
         if (water != null) {
@@ -356,10 +380,24 @@ public final class Physics {
         if (hitY) {
             s.vy = 0;
         }
-        float f = s.onGround ? terrain.speedFactor(s.x, s.y, s.z) : terrain.speedFactorInAir(s.x, s.y, s.z);
+        // A body that sneaks is neither thrown back nor held.
+        if (s.onGround && !sneak && terrain.springy(s.soleX, s.y, s.soleZ)) {
+            s.vy = -want.y;
+            if (s.vy < SPRING_HOLDS) {
+                double hold = SPRING_SLOWS + s.vy * SPRING_LETS_GO;
+                s.vx *= hold;
+                s.vz *= hold;
+            }
+        }
+        float f = s.onGround ? terrain.speedFactor(s.soleX, s.y, s.soleZ) : terrain.speedFactorInAir(s.x, s.y, s.z);
         s.vx *= f;
         s.vz *= f;
     }
+
+    /** Slime slows a body that comes down on it slower than this, the less the faster it comes. */
+    private static final double SPRING_HOLDS = 0.1;
+    private static final double SPRING_SLOWS = 0.4;
+    private static final double SPRING_LETS_GO = 0.2;
 
     /** So far ahead of itself a body looks for what hangs over its way. */
     private static final double LOOK_AHEAD = 0.7;
