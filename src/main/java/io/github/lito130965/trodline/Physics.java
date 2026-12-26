@@ -67,6 +67,11 @@ public final class Physics {
             return 1F;
         }
 
+        /** The same for a body that no block holds: it counts only what is right under its middle. */
+        default float speedFactorInAir(double x, double y, double z) {
+            return speedFactor(x, y, z);
+        }
+
         /** How high the block here lets a body jump (honey 0.5; most 1). */
         default float jumpFactor(double x, double y, double z) {
             return 1F;
@@ -202,8 +207,9 @@ public final class Physics {
         } else if (s.onGround) {
             takeOff(s, in, terrain);
         }
-        float friction = terrain.friction(s.x, s.y, s.z);
-        float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
+        // In the air there is no block to ask.
+        float friction = s.onGround ? terrain.friction(s.x, s.y, s.z) : 1F;
+        float drag = friction * AIR_FRICTION;
         float speed = s.onGround ? s.body.groundSpeed(sprinting, (float) s.height) * groundPush(friction) : s.body.airSpeed(sprinting);
         push(s, in, speed);
         if (terrain.ladder(s.x, s.y, s.z)) {
@@ -350,7 +356,7 @@ public final class Physics {
         if (hitY) {
             s.vy = 0;
         }
-        float f = terrain.speedFactor(s.x, s.y, s.z);
+        float f = s.onGround ? terrain.speedFactor(s.x, s.y, s.z) : terrain.speedFactorInAir(s.x, s.y, s.z);
         s.vx *= f;
         s.vz *= f;
     }

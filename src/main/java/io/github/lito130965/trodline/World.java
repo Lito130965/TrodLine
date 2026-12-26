@@ -117,9 +117,44 @@ public final class World implements Physics.Terrain {
         return shapes;
     }
 
-    /** The block whose top a body standing here is on: half a block down, as the game looks for it. */
+    /**
+     * The block that acts on a body standing here, half a block down as the game looks for it. A body whose middle is out
+     * over an edge is still held by a block beside, and that block's ice or soul sand is what it stands on.
+     */
     private BlockPos under(double x, double y, double z) {
-        return BlockPos.containing(x, y - 0.500001, z);
+        BlockPos below = BlockPos.containing(x, y - HALF_DOWN, z);
+        if (full(below)) {
+            return below;
+        }
+        double half = profile().halfWidth();
+        AABB soles = new AABB(x - half, y - SOLE, z - half, x + half, y, z + half);
+        BlockPos nearest = null;
+        double least = Double.MAX_VALUE;
+        // A fence reaches up out of the layer under the one the soles touch.
+        for (BlockPos pos : BlockPos.betweenClosed(BlockPos.containing(soles.minX, soles.minY - 1, soles.minZ), BlockPos.containing(soles.maxX, soles.minY, soles.maxZ))) {
+            double far = pos.distToCenterSqr(x, y, z);
+            if (far < least && holds(pos, soles)) {
+                least = far;
+                nearest = pos.immutable();
+            }
+        }
+        return nearest == null ? below : nearest.atY(below.getY());
+    }
+
+    private static final double HALF_DOWN = 0.500001;
+    private static final double SOLE = 1.0E-6;
+
+    private boolean holds(BlockPos pos, AABB soles) {
+        VoxelShape shape = state(pos).getCollisionShape(level, pos);
+        if (shape.isEmpty()) {
+            return false;
+        }
+        for (AABB box : shape.toAabbs()) {
+            if (box.move(pos).intersects(soles)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -131,11 +166,18 @@ public final class World implements Physics.Terrain {
     @Override
     public float speedFactor(double x, double y, double z) {
         BlockState here = state(BlockPos.containing(x, y, z));
-        float f = here.getBlock().getSpeedFactor();
-        if (here.is(net.minecraft.world.level.block.Blocks.WATER) || here.is(net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN) || f != 1.0F) {
-            return f;
-        }
-        return state(under(x, y, z)).getBlock().getSpeedFactor();
+        return slowsByItself(here) ? here.getBlock().getSpeedFactor() : state(under(x, y, z)).getBlock().getSpeedFactor();
+    }
+
+    @Override
+    public float speedFactorInAir(double x, double y, double z) {
+        BlockState here = state(BlockPos.containing(x, y, z));
+        return slowsByItself(here) ? here.getBlock().getSpeedFactor() : state(BlockPos.containing(x, y - HALF_DOWN, z)).getBlock().getSpeedFactor();
+    }
+
+    /** Water, or a block that slows: then what is under it does not matter. */
+    private static boolean slowsByItself(BlockState here) {
+        return here.getBlock().getSpeedFactor() != 1.0F || here.is(net.minecraft.world.level.block.Blocks.WATER) || here.is(net.minecraft.world.level.block.Blocks.BUBBLE_COLUMN);
     }
 
     @Override

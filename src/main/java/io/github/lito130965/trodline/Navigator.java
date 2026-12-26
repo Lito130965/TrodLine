@@ -217,6 +217,12 @@ public final class Navigator {
         private boolean roadsOnly;
         private String failure;
         private boolean checkedRooms;
+        /** A jump left out for one more search: the way with it holds, but the jump takes much longer than it was taken for. */
+        private Planner.Step doubted;
+        private Spot doubtedFrom;
+        private boolean doubtedOnce;
+        /** So many ticks over what the search took it for are worth another search. It has all the moves by then and is quick. */
+        private static final double DOUBTFUL = 8;
         private int ticks;
 
         public Request(World world, BlockPos from, BlockPos target, Roads roads, boolean allowGaps, boolean needsReturn) {
@@ -254,6 +260,39 @@ public final class Navigator {
             roadsOnly = false;
             best = null;
             failure = null;
+            doubted = null;
+            doubtedOnce = false;
+        }
+
+        /**
+         * A search takes a jump from a stand in the middle of its cell. Come to at an angle it may need a stand-off first, a
+         * step back in plain sight, and a way round it be quicker. Leaves the worst of such jumps out for the next search.
+         */
+        private boolean doubt(Spot start, List<Planner.Step> steps, List<Segment> segments, double[] times) {
+            if (doubtedOnce) {
+                return false;
+            }
+            double most = DOUBTFUL;
+            int worst = -1;
+            for (int i = 0; i < segments.size(); i++) {
+                Segment seg = segments.get(i);
+                if ((seg.kind() == Planner.Kind.JUMP || seg.kind() == Planner.Kind.ASCEND) && times[i] - seg.ticks() >= most) {
+                    most = times[i] - seg.ticks();
+                    worst = seg.first();
+                }
+            }
+            if (worst < 0) {
+                return false;
+            }
+            doubtedOnce = true;
+            doubted = steps.get(worst);
+            doubtedFrom = worst == 0 ? start : steps.get(worst - 1).spot();
+            if (!planner.reject(doubtedFrom, doubted)) {
+                planner.allow(doubtedFrom, doubted);
+                doubted = null;
+                return false;
+            }
+            return true;
         }
 
         public static final boolean PROFILE = Boolean.getBoolean("trodline.profile");
@@ -311,6 +350,10 @@ public final class Navigator {
                 if (plan == null) {
                     return null;
                 }
+                if (doubted != null) {
+                    planner.allow(doubtedFrom, doubted);
+                    doubted = null;
+                }
                 Spot start = outbound == null ? from : outbound.end(from);
                 BlockPos end = outbound == null ? target : returnTo;
                 if (plan.complete()) {
@@ -333,6 +376,10 @@ public final class Navigator {
                         Route candidate = route(start, steps, planner, segments, times, passed, forecast.ticks());
                         if (best == null || candidate.cost() <= best.cost()) {
                             best = candidate;
+                        }
+                        if (doubt(start, steps, segments, times)) {
+                            search = planner.new Search(start, goals, roadsOnly);
+                            continue;
                         }
                     }
                     // Compare a continuous chain of known roads with the unrestricted route.
@@ -1105,7 +1152,7 @@ public final class Navigator {
             return next(body);
         }
         if (keys == Drive.MISSED) {
-            return replan(body, "unsafe jump to " + fmt(seg.to()) + " from " + fmt(body.entity().position()), true);
+            return replan(body, (strides(seg.kind()) ? "fell on the way to " : "unsafe jump to ") + fmt(seg.to()) + " from " + fmt(body.entity().position()), true);
         }
         drive(body, keys);
         return null;
@@ -1214,6 +1261,11 @@ public final class Navigator {
         /** Close enough to a point on a wall: the rest is made up on the next stretch. */
         private static final double AT_POINT = 0.01;
         private static final int MOST_HOP = 20;
+        /** So far under a walk, in blocks, no step down it makes takes it. */
+        private static final double FALLEN = 1.2;
+        /** Ticks ahead it looks whether it slides off: far enough to steer back, and near enough that only sneaking helps. */
+        private static final int COAST = 12;
+        private static final int SLIDE = 3;
 
         /** For the model to go on from the middle of a segment; null when its keys were worked out beforehand. */
         Drive copy() {
@@ -1232,6 +1284,9 @@ public final class Navigator {
             double left = Math.hypot(seg.to().x - s.x, seg.to().z - s.z);
             switch (seg.kind()) {
                 case WALK, DIAGONAL -> {
+                    if (fell(s, seg)) {
+                        return MISSED;
+                    }
                     if (following == null) {
                         if (left < PASS && Math.hypot(s.vx, s.vz) < 0.05) {
                             return DONE;
@@ -1312,6 +1367,47 @@ public final class Navigator {
 
         /** On along the line. A shoulder caught on a post beside it would hold the body there: it goes sideways first. */
         private static Input run(Physics.State s, Segment seg, float yaw, double left, World terrain) {
+            Input keys = stride(s, seg, yaw, left, terrain);
+            if (!s.onGround || terrain.friction(s.x, s.y, s.z) <= Physics.FRICTION || !slidesOff(s, keys, COAST, terrain)) {
+                return keys;
+            }
+            Input back = Input.sprint(ontoLine(s, seg, terrain));
+            return slidesOff(s, back, SLIDE, terrain) ? Input.creep(back.yaw()) : back;
+        }
+
+        /** Over the edge or through a block that went from under it: what it walked on is well above it. */
+        private static boolean fell(Physics.State s, Segment seg) {
+            return !s.onGround && s.y < Math.min(seg.from().y, seg.to().y) - FALLEN;
+        }
+
+        /**
+         * On ice a body goes on the way it went, whatever the keys say, and past a turn there may be no ground. When these
+         * keys take it over the edge it steers back onto its line, and at the very edge it sneaks, as a player does.
+         */
+        private static boolean slidesOff(Physics.State s, Input keys, int ticks, World terrain) {
+            Physics.State c = s.copy();
+            for (int t = 0; t < ticks; t++) {
+                Physics.step(c, keys, terrain);
+                if (!c.onGround) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Turned aside by so much that it comes to rest on the line, with what it still slides counted in. */
+        private static float ontoLine(Physics.State s, Segment seg, World terrain) {
+            Vec3 along = seg.to().subtract(seg.from()).multiply(1, 0, 1).normalize();
+            float friction = terrain.friction(s.x, s.y, s.z);
+            double off = (s.z - seg.from().z) * along.x - (s.x - seg.from().x) * along.z;
+            double drift = (s.vz * along.x - s.vx * along.z) / (1 - friction * Physics.AIR_FRICTION);
+            double push = Physics.INPUT_SCALE * s.body.groundSpeed(true) * Physics.groundPush(friction);
+            double aside = Mth.clamp(-(off + drift) / push, -1, 1);
+            double ahead = Math.sqrt(1 - aside * aside);
+            return Planner.yaw(along.x * ahead - along.z * aside, along.z * ahead + along.x * aside);
+        }
+
+        private static Input stride(Physics.State s, Segment seg, float yaw, double left, World terrain) {
             if (seg.lane() != null) {
                 return Input.sprint(inLine(s, seg, terrain));
             }

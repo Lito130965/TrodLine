@@ -88,6 +88,11 @@ public final class Planner {
         return rejected.add(new Edge(from, step.spot(), step.kind())) && remaining > 0;
     }
 
+    /** Takes it back: the move holds after all, and was left out only to see what there is besides. */
+    void allow(Spot from, Step step) {
+        rejected.remove(new Edge(from, step.spot(), step.kind()));
+    }
+
     public Planner(World world) {
         this(world, true, null);
     }
