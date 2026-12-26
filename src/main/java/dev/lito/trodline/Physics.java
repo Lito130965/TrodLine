@@ -12,7 +12,8 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 /**
  * The game's own movement of a player's body, tick by tick, worked out ahead: the same numbers and the same order as
  * the game (LivingEntity.aiStep and travel, Entity.move), so a run, a jump or a fall can be foreseen to the hundredth
- * of a block before the body tries it. Climbing uses the ladder at the feet, as in vanilla.
+ * of a block before the body tries it. Climbing uses the ladder at the feet, as in vanilla. A body of another
+ * {@link MovementProfile} moves by the same rules with its own size, pace and jump.
  */
 public final class Physics {
     /** A player's body. */
@@ -82,8 +83,17 @@ public final class Physics {
         public boolean onGround;
         public boolean horizontalCollision;
         int jumpDelay;
+        final MovementProfile body;
+        /** How high it is now, by the posture it has taken for the tick. */
+        double height;
 
         public State(double x, double y, double z, boolean onGround) {
+            this(MovementProfile.PLAYER, x, y, z, onGround);
+        }
+
+        public State(MovementProfile body, double x, double y, double z, boolean onGround) {
+            this.body = body;
+            this.height = body.upright();
             this.x = x;
             this.y = y;
             this.z = z;
@@ -92,19 +102,33 @@ public final class Physics {
 
         /** A body standing still on the ground: the game pulls it down every tick and the ground stops it. */
         public static State standing(double x, double y, double z) {
-            State s = new State(x, y, z, true);
+            return standing(MovementProfile.PLAYER, x, y, z);
+        }
+
+        public static State standing(MovementProfile body, double x, double y, double z) {
+            State s = new State(body, x, y, z, true);
             s.vy = -GRAVITY * DRAG_Y;
             return s;
         }
 
         public State copy() {
-            State s = new State(x, y, z, onGround);
+            State s = new State(body, x, y, z, onGround);
+            s.height = height;
             s.vx = vx;
             s.vy = vy;
             s.vz = vz;
             s.horizontalCollision = horizontalCollision;
             s.jumpDelay = jumpDelay;
             return s;
+        }
+
+        AABB box() {
+            return box(height);
+        }
+
+        private AABB box(double height) {
+            double half = body.halfWidth();
+            return new AABB(x - half, y, z - half, x + half, y + height, z + half);
         }
 
         @Override
@@ -126,7 +150,35 @@ public final class Physics {
         return sprinting ? AIR_SPRINT_SPEED : AIR_SPEED;
     }
 
-    /** The body's box at a place. */
+    /** How high a jump that begins at this speed takes the feet. */
+    static double peak(double v) {
+        double y = 0;
+        while (v > 0) {
+            y += v;
+            v = (v - GRAVITY) * DRAG_Y;
+        }
+        return y;
+    }
+
+    /** The speed a jump of this height begins at. */
+    static double takeOff(double rise) {
+        double low = 0;
+        double high = FASTEST_JUMP;
+        for (int i = 0; i < HALVINGS; i++) {
+            double v = (low + high) / 2;
+            if (peak(v) < rise) {
+                low = v;
+            } else {
+                high = v;
+            }
+        }
+        return high;
+    }
+
+    private static final double FASTEST_JUMP = 2;
+    private static final int HALVINGS = 28;
+
+    /** A player's box at a place. */
     public static AABB box(double x, double y, double z) {
         return new AABB(x - HALF_WIDTH, y, z - HALF_WIDTH, x + HALF_WIDTH, y + HEIGHT, z + HALF_WIDTH);
     }
@@ -138,7 +190,13 @@ public final class Physics {
 
     private static void walk(State s, Input in, Terrain terrain, World water) {
         settle(s);
+        s.height = room(s, in, terrain);
         boolean sprinting = in.sprinting();
+        if (in.grip() != null) {
+            s.vx = in.grip().motion().x;
+            s.vy = in.grip().motion().y;
+            s.vz = in.grip().motion().z;
+        }
         if (!in.jump()) {
             s.jumpDelay = 0;
         } else if (s.onGround) {
@@ -146,7 +204,7 @@ public final class Physics {
         }
         float friction = terrain.friction(s.x, s.y, s.z);
         float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
-        float speed = s.onGround ? groundSpeed(sprinting) * groundPush(friction) : airSpeed(sprinting);
+        float speed = s.onGround ? s.body.groundSpeed(sprinting) * groundPush(friction) : s.body.airSpeed(sprinting);
         push(s, in, speed);
         if (terrain.ladder(s.x, s.y, s.z)) {
             s.vx = Mth.clamp(s.vx, -CLIMB_LIMIT, CLIMB_LIMIT);
@@ -159,11 +217,11 @@ public final class Physics {
         }
         s.vx *= drag;
         s.vz *= drag;
-        s.vy = (s.vy - GRAVITY) * DRAG_Y;
+        s.vy = (s.vy - (in.grip() == null ? GRAVITY : 0)) * DRAG_Y;
     }
 
     /** What every tick begins with: the pause between jumps runs down, and motion too small to see is dropped. */
-    private static void settle(State s) {
+    static void settle(State s) {
         if (s.jumpDelay > 0) {
             s.jumpDelay--;
         }
@@ -182,7 +240,7 @@ public final class Physics {
         if (s.jumpDelay > 0) {
             return;
         }
-        s.vy = JUMP * terrain.jumpFactor(s.x, s.y, s.z);
+        s.vy = in.jump(s.body) * terrain.jumpFactor(s.x, s.y, s.z);
         if (in.sprinting()) {
             float f = in.yaw() * (float) (Math.PI / 180.0);
             s.vx += -Mth.sin(f) * SPRINT_JUMP_BOOST;
@@ -237,6 +295,7 @@ public final class Physics {
     static void swim(State s, Input in, Water water, World world) {
         carry(s, water);
         settle(s);
+        s.height = room(s, in, world);
         if (!in.jump()) {
             s.jumpDelay = 0;
         } else if (s.onGround && water.depth <= SHALLOW) {
@@ -255,7 +314,7 @@ public final class Physics {
             s.vy -= GRAVITY / 16;
         }
         if (s.horizontalCollision) {
-            AABB over = box(s.x + s.vx, y + STEP + s.vy, s.z + s.vz);
+            AABB over = s.box().move(s.vx, y + STEP + s.vy - s.y, s.vz);
             if (world.level().noCollision(over) && !world.level().containsAnyLiquid(over)) {
                 s.vy = BANK_BOOST;
             }
@@ -266,7 +325,7 @@ public final class Physics {
     private static void move(State s, Terrain terrain, boolean sneak, World entering) {
         Vec3 want = new Vec3(s.vx, s.vy, s.vz);
         if (sneak && s.onGround && want.y <= 0) {
-            want = backOffEdge(box(s.x, s.y, s.z), want, terrain);
+            want = backOffEdge(s.box(), want, terrain);
         }
         Vec3 got = clear(s, want, terrain);
         boolean hitX = !Mth.equal(want.x, got.x);
@@ -294,6 +353,76 @@ public final class Physics {
         float f = terrain.speedFactor(s.x, s.y, s.z);
         s.vx *= f;
         s.vz *= f;
+    }
+
+    /** So far ahead of itself a body looks for what hangs over its way. */
+    private static final double LOOK_AHEAD = 0.7;
+    /** Boxes that touch do not meet. */
+    private static final double TOUCH = 1.0E-4;
+
+    /**
+     * The height there is for the body where these keys take it next: its own in the open, less under a roof, the least
+     * against a wall or a ceiling. The body is lowered before it comes under a roof and raised once it is out again. The
+     * model and whoever drives the body ask here, so both have the same posture.
+     */
+    static double room(State s, Input in, Terrain terrain) {
+        double least = s.body.lowest();
+        double most = s.body.upright();
+        if (!s.body.bends()) {
+            return most;
+        }
+        if (in.grip() != null) {
+            return least;
+        }
+        double rise = Math.max(0, in.jump() && s.onGround ? in.jump(s.body) : s.vy);
+        AABB low = s.box(least);
+        Vec3 along = Vec3.ZERO;
+        if (in.forward() != 0 || in.strafe() != 0) {
+            double yaw = in.yaw() * (Math.PI / 180.0);
+            along = new Vec3(in.strafe() * Math.cos(yaw) - in.forward() * Math.sin(yaw), 0, in.forward() * Math.cos(yaw) + in.strafe() * Math.sin(yaw))
+                    .normalize().scale(LOOK_AHEAD);
+        }
+        Vec3 drift = new Vec3(2 * s.vx, 0, 2 * s.vz);
+        // Mostly there is nothing over the body at all, and one look tells that.
+        AABB around = low.expandTowards(along).minmax(low.expandTowards(drift));
+        if (headroom(around.setMaxY(low.maxY), most + STEP, rise, terrain) >= most + STEP) {
+            return most;
+        }
+        double room = Math.min(headroom(low, most, rise, terrain), Math.min(ahead(low, along, most, rise, terrain), ahead(low, drift, most, rise, terrain)));
+        return Math.max(least, room);
+    }
+
+    /** The same over the way that the lowest posture can go. Where a step may be in the way, over the step as well. */
+    private static double ahead(AABB low, Vec3 along, double most, double rise, Terrain terrain) {
+        if (along.lengthSqr() == 0) {
+            return most;
+        }
+        Vec3 free = slide(low, along, list(terrain.colliders(low.expandTowards(along))));
+        double room = headroom(low.expandTowards(free), most, rise, terrain);
+        if (free.distanceToSqr(along) > TOUCH) {
+            AABB lifted = low.move(0, STEP, 0);
+            if (!terrain.colliders(lifted.deflate(TOUCH)).iterator().hasNext()) {
+                Vec3 over = slide(lifted, along, list(terrain.colliders(lifted.expandTowards(along))));
+                if (over.horizontalDistanceSqr() > free.horizontalDistanceSqr() + TOUCH) {
+                    room = Math.min(room, headroom(lifted.expandTowards(over), most, rise, terrain));
+                }
+            }
+        }
+        return room;
+    }
+
+    /** From the feet to the lowest thing over this space, when the feet go up by so much. */
+    private static double headroom(AABB space, double most, double rise, Terrain terrain) {
+        AABB over = new AABB(space.minX + TOUCH, space.maxY - TOUCH, space.minZ + TOUCH, space.maxX - TOUCH, space.minY + most + rise, space.maxZ - TOUCH);
+        double ceiling = over.maxY;
+        for (VoxelShape shape : terrain.colliders(over)) {
+            for (AABB box : shape.toAabbs()) {
+                if (box.intersects(over)) {
+                    ceiling = Math.min(ceiling, Math.max(box.minY, over.minY));
+                }
+            }
+        }
+        return ceiling - space.minY - rise;
     }
 
     /** Mobs lack the player's edge protection. Apply the same supported displacement in both simulations. */
@@ -331,7 +460,7 @@ public final class Physics {
         if (want.equals(Vec3.ZERO)) {
             return want;
         }
-        AABB box = box(s.x, s.y, s.z);
+        AABB box = s.box();
         Vec3 level = slide(box, want, list(terrain.colliders(box.expandTowards(want))));
         boolean lands = want.y < 0 && level.y != want.y;
         boolean stopped = level.x != want.x || level.z != want.z;

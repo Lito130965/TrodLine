@@ -139,7 +139,7 @@ final class Parkour {
     private static void findBottom(World w, BlockPos at, BlockPos column, List<Planner.Step> moves) {
         BlockPos rung = column.below();
         Direction face = wall(w, rung);
-        if (face == null || !w.open(column.getX(), column.getY(), column.getZ()) || !w.open(column.getX(), column.getY() + 1, column.getZ())) {
+        if (face == null || !w.room(column)) {
             return;
         }
         while (wall(w, rung.below()) == face && at.getY() - rung.getY() < MAX_CLIMB) {
@@ -147,9 +147,9 @@ final class Parkour {
         }
         for (Direction side : List.of(face.getOpposite(), face.getClockWise(), face.getCounterClockWise())) {
             BlockPos beside = rung.relative(side);
-            for (int fall = 0; fall < Planner.MOST_FALL; fall++) {
+            for (int fall = 0; fall < w.profile().maxDrop(); fall++) {
                 BlockPos foot = beside.below(fall);
-                if (w.loaded(foot) && w.standable(foot) && at.getY() - foot.getY() > Planner.MOST_FALL) {
+                if (w.loaded(foot) && w.standable(foot) && at.getY() - foot.getY() > w.profile().maxDrop()) {
                     add(w, at, foot, Planner.Kind.CLIMB, moves);
                     return;
                 }
@@ -165,7 +165,7 @@ final class Parkour {
 
     private static void add(World w, BlockPos at, BlockPos to, Planner.Kind kind, List<Planner.Step> moves) {
         Vec3 origin = aim(w, at);
-        Physics.State s = Physics.State.standing(origin.x, w.floor(at), origin.z);
+        Physics.State s = w.standing(origin.x, w.floor(at), origin.z);
         Parkour route = plan(w, s, at, to, kind);
         if (route != null) {
             moves.add(new Planner.Step(to, kind, route.keys.size() + 1));
@@ -220,7 +220,7 @@ final class Parkour {
     /** The shortest run that gets round, at the pace that comes to stand sooner on the far side. */
     private static Parkour quickestCorner(World w, Physics.State s, BlockPos at, BlockPos to) {
         double rise = w.floor(to) - s.y;
-        if (rise > Jump.MAX_RISE || -rise > Planner.MOST_FALL - 1) {
+        if (rise > MovementProfile.rise(w.profile().jump()) || -rise > w.profile().maxDrop() - 1) {
             return null;
         }
         Vec3 from = Vec3.atBottomCenterOf(at);
@@ -228,7 +228,7 @@ final class Parkour {
         Vec3 across = new Vec3(0, 0, to.getZ() - at.getZ());
         // The open side is the one with room for the body; the wall stands on the other.
         BlockPos side = at.offset(to.getX() - at.getX(), 0, 0);
-        boolean open = w.open(side.getX(), side.getY(), side.getZ()) && w.open(side.getX(), side.getY() + 1, side.getZ());
+        boolean open = w.room(side);
         Vec3 out = open ? along : across;
         Vec3 in = open ? across : along;
         Vec3 clear = from.add(out.scale(CORNER_OUT)).add(in.scale(CORNER_CLEAR));
@@ -257,7 +257,7 @@ final class Parkour {
         }
         double highest = body.y;
         for (int tick = 0; tick < MAX_CORNER_FLIGHT && !body.onGround; tick++) {
-            boolean past = position(body).subtract(from).dot(out) >= 0.5 + Physics.HALF_WIDTH;
+            boolean past = position(body).subtract(from).dot(out) >= 0.5 + world.profile().halfWidth();
             if (!press(past ? Jump.steer(body, to) : Input.walk(toward(clear, 1)))) {
                 return false;
             }
@@ -266,7 +266,7 @@ final class Parkour {
                 return false;
             }
         }
-        if (!Jump.landed(body, to, floor) || highest - floor > Planner.MOST_FALL) {
+        if (!Jump.landed(body, to, floor) || highest - floor > world.profile().maxDrop()) {
             return false;
         }
         for (int tick = 0; tick < MAX_SETTLE_TICKS && !Jump.stopped(body, to); tick++) {
@@ -359,7 +359,7 @@ final class Parkour {
                 return false;
             }
             falling = body.onGround || world.ladder(body.x, body.y, body.z) ? 0 : falling + Math.max(0, before - body.y);
-            if (falling > Planner.MOST_FALL) {
+            if (falling > world.profile().maxDrop()) {
                 return false;
             }
             if (body.onGround && below) {

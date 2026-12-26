@@ -68,9 +68,9 @@ public final class JumpTests {
         Physics.State run = Physics.State.standing(from.getX() + 0.5, world.floor(from), from.getZ() + 0.5);
         for (int delay = 0; delay <= Jump.MAX_RUN && run.onGround; delay++) {
             for (boolean sprint : new boolean[] {true, false}) {
-                boolean allowed = Jump.canReach(world, run, goal, floor, sprint);
+                boolean allowed = Jump.canReach(world, run, goal, floor, sprint, run.body.jump());
                 Physics.State s = run.copy();
-                Physics.step(s, Jump.launch(s, goal, sprint), world);
+                Physics.step(s, Jump.launch(s, goal, sprint, s.body.jump()), world);
                 for (int tick = 1; tick < Jump.MAX_FLIGHT && !s.onGround; tick++) {
                     allowed &= Jump.canReach(s, goal, floor);
                     Physics.step(s, Jump.steer(s, goal), world);

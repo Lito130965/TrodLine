@@ -13,8 +13,8 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 
 /**
- * The blocks as the engine sees them: where a body can stand (ground under its feet, room for its 1.8 blocks over
- * it), what is solid, and what is dangerous to step into.
+ * The blocks as the engine sees them for a body of one {@link MovementProfile}: where it can stand (ground under its
+ * feet, room for its height over it) or hold on, what is solid, and what is dangerous to step into.
  */
 public final class World implements Physics.Terrain {
     private final Level level;
@@ -24,15 +24,26 @@ public final class World implements Physics.Terrain {
     /** The blocks looked at so far, or null to look at the level each time. */
     private final Remembered memory;
 
+    private final MovementProfile profile;
+    /** The cells over one another a body needs to be somewhere at all. */
+    private final int cells;
+    /** The body's footprint standing in a cell's middle, in the cell's own coordinates. */
+    private final double footFrom;
+    private final double footTo;
+
     public World(Level level) {
-        this(level, Map.of());
+        this(level, MovementProfile.PLAYER);
     }
 
-    World(Level level, Map<BlockPos, BlockState> overrides) {
-        this(level, overrides, null);
+    public World(Level level, MovementProfile profile) {
+        this(level, profile, Map.of(), null);
     }
 
-    private World(Level level, Map<BlockPos, BlockState> overrides, Remembered memory) {
+    private World(Level level, MovementProfile profile, Map<BlockPos, BlockState> overrides, Remembered memory) {
+        this.profile = profile;
+        cells = profile.cells();
+        footFrom = 0.5 - profile.halfWidth();
+        footTo = 0.5 + profile.halfWidth();
         this.overrides = overrides;
         this.level = level;
         this.memory = memory;
@@ -43,7 +54,30 @@ public final class World implements Physics.Terrain {
      * same few blocks. What changes meanwhile it does not see, so a way found is still gone over on the world anew.
      */
     World remembering() {
-        return overrides.isEmpty() ? new World(level, overrides, new Remembered(level)) : this;
+        return overrides.isEmpty() ? new World(level, profile, overrides, new Remembered(level)) : this;
+    }
+
+    /** The same world with some blocks otherwise. */
+    World with(Map<BlockPos, BlockState> changes) {
+        return new World(level, profile, changes, null);
+    }
+
+    public MovementProfile profile() {
+        return profile;
+    }
+
+    /** The body standing still at a place. */
+    Physics.State standing(double x, double y, double z) {
+        return Physics.State.standing(profile, x, y, z);
+    }
+
+    /** Standing still in the middle of a cell. */
+    Physics.State standing(BlockPos feet) {
+        return standing(feet.getX() + 0.5, floor(feet), feet.getZ() + 0.5);
+    }
+
+    BlockState block(BlockPos pos) {
+        return state(pos);
     }
 
     private BlockState state(BlockPos pos) {
@@ -134,23 +168,81 @@ public final class World implements Physics.Terrain {
         }
         // A shut door at the cell boundary still blocks passage to the next cell.
         return Passages.panel(state) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN)
-                && shape.toAabbs().stream().noneMatch(box -> box.maxX > FOOT_FROM && box.minX < FOOT_TO
-                        && box.maxZ > FOOT_FROM && box.minZ < FOOT_TO);
+                && shape.toAabbs().stream().noneMatch(box -> box.maxX > footFrom && box.minX < footTo
+                        && box.maxZ > footFrom && box.minZ < footTo);
     }
 
     /** A closed door is a possible walking step, never a landing or a teleport destination. */
     boolean doorway(BlockPos feet) {
-        for (int dy = 0; dy <= 1; dy++) {
+        for (int dy = 0; dy < Math.max(DOOR, cells); dy++) {
             BlockPos pos = feet.above(dy);
             BlockState state = state(pos);
-            if (dangerous(pos, state) || (!clear(pos, state) && !Passages.canOpen(state))) {
+            if (dangerous(pos, state) || (!clear(pos, state) && !Passages.canOpen(state, profile) && !swungOpen(state))) {
                 return false;
             }
+        }
+        if (lane(feet) == null) {
+            return false;
         }
         double below = top(feet.getX(), feet.getY() - 1, feet.getZ());
         return below >= 0.5 && below <= 1 && !water(feet)
                 && !state(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK);
     }
+
+    private static final int DOOR = 2;
+
+    /** A place on the ground to be sent to: any to stand in, and a doorway whose door is open already. */
+    boolean stop(BlockPos feet) {
+        return standable(feet) || (swungOpen(state(feet)) || swungOpen(state(feet.above()))) && doorway(feet);
+    }
+
+    private static boolean swungOpen(BlockState state) {
+        return Passages.panel(state) && state.getValue(net.minecraft.world.level.block.DoorBlock.OPEN);
+    }
+
+    /**
+     * How far off the middle of a doorway the body goes through it: an open panel takes up a part of the cell, and a
+     * wider body has to keep to the middle of what is left. Zero where it does not touch the panel, null where there is
+     * too little left for it.
+     */
+    net.minecraft.world.phys.Vec3 lane(BlockPos feet) {
+        double minX = 0;
+        double maxX = 1;
+        double minZ = 0;
+        double maxZ = 1;
+        for (int dy = 0; dy < Math.max(DOOR, cells); dy++) {
+            BlockPos pos = feet.above(dy);
+            BlockState state = state(pos);
+            if (!Passages.panel(state)) {
+                continue;
+            }
+            BlockState open = state.setValue(net.minecraft.world.level.block.DoorBlock.OPEN, true);
+            for (net.minecraft.world.phys.AABB box : open.getCollisionShape(level, pos).toAabbs()) {
+                if (box.maxX <= footFrom || box.minX >= footTo || box.maxZ <= footFrom || box.minZ >= footTo) {
+                    continue;
+                }
+                if (box.maxX <= 0.5) {
+                    minX = Math.max(minX, box.maxX);
+                } else if (box.minX >= 0.5) {
+                    maxX = Math.min(maxX, box.minX);
+                } else if (box.maxZ <= 0.5) {
+                    minZ = Math.max(minZ, box.maxZ);
+                } else if (box.minZ >= 0.5) {
+                    maxZ = Math.min(maxZ, box.minZ);
+                } else {
+                    return null;
+                }
+            }
+        }
+        double needed = footTo - footFrom + LANE_SLACK;
+        if (maxX - minX < needed || maxZ - minZ < needed) {
+            return null;
+        }
+        return new net.minecraft.world.phys.Vec3((minX + maxX - 1) / 2, 0, (minZ + maxZ - 1) / 2);
+    }
+
+    /** What a body needs beside its own width to be steered past a panel. */
+    private static final double LANE_SLACK = 0.004;
 
     private boolean dangerous(BlockPos pos, BlockState state) {
         return state.getFluidState().is(FluidTags.LAVA) || state.isBurning(level, pos)
@@ -159,7 +251,7 @@ public final class World implements Physics.Terrain {
 
     /** Shape collisions alone cannot detect fire, liquids or a missing chunk along an arc. */
     boolean safeInFlight(Physics.State body) {
-        var box = Physics.box(body.x, body.y, body.z).deflate(1.0E-6);
+        var box = body.box().deflate(1.0E-6);
         BlockPos min = BlockPos.containing(box.minX, box.minY, box.minZ);
         BlockPos max = BlockPos.containing(box.maxX, box.maxY, box.maxZ);
         for (BlockPos pos : BlockPos.betweenClosed(min, max)) {
@@ -187,16 +279,12 @@ public final class World implements Physics.Terrain {
         }
         double top = 0;
         for (net.minecraft.world.phys.AABB box : shape.toAabbs()) {
-            if (box.maxX > FOOT_FROM && box.minX < FOOT_TO && box.maxZ > FOOT_FROM && box.minZ < FOOT_TO) {
+            if (box.maxX > footFrom && box.minX < footTo && box.maxZ > footFrom && box.minZ < footTo) {
                 top = Math.max(top, box.maxY);
             }
         }
         return top;
     }
-
-    /** The body's footprint standing in a cell's middle, in the cell's own coordinates. */
-    private static final double FOOT_FROM = 0.5 - Physics.HALF_WIDTH;
-    private static final double FOOT_TO = 0.5 + Physics.HALF_WIDTH;
 
     /** A cell with only a thin layer in it (a carpet, a snow layer): a body stands in it, on the layer. */
     private boolean thin(int x, int y, int z) {
@@ -228,9 +316,34 @@ public final class World implements Physics.Terrain {
         double below = top(x, y - 1, z);
         boolean onBelow = below >= 0.5 && below <= 1.0 && open(x, y, z);
         boolean onLayer = thin(x, y, z) && openOrThin(x, y - 1, z) == false;
-        return (onBelow || onLayer) && open(x, y + 1, z)
+        return (onBelow || onLayer) && open(feet, 1, cells - 1)
                 && !state(feet.below()).is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
                 && !fluid(feet).is(FluidTags.WATER);
+    }
+
+    /** Room for the body in the cells from so far over this one to so far. */
+    boolean open(BlockPos pos, int from, int to) {
+        for (int dy = from; dy <= to; dy++) {
+            if (!open(pos.getX(), pos.getY() + dy, pos.getZ())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Room for the body in this column at the least height it can take. */
+    boolean room(BlockPos feet) {
+        return open(feet, 0, cells - 1);
+    }
+
+    /** The first cell over the body at its lowest. */
+    boolean openOver(BlockPos feet) {
+        return open(feet, cells, cells);
+    }
+
+    /** Room to stand upright. */
+    boolean upright(BlockPos feet) {
+        return !profile.bends() || open(feet, cells, profile.uprightCells() - 1);
     }
 
     /** A fence is a narrow jump target, never a full walking surface. */
@@ -239,8 +352,7 @@ public final class World implements Physics.Terrain {
             return false;
         }
         int x = feet.getX(), y = feet.getY(), z = feet.getZ();
-        return top(x, y - 1, z) == 1.5 && open(x, y, z) && open(x, y + 1, z)
-                && open(x, y + 2, z) && !water(feet);
+        return top(x, y - 1, z) == 1.5 && open(feet, 0, cells) && !water(feet);
     }
 
     boolean canLand(BlockPos feet) {
@@ -319,7 +431,7 @@ public final class World implements Physics.Terrain {
 
     /** Water touching the body, including a current touching only one side of it. */
     Physics.Water immersion(Physics.State s) {
-        AABB box = Physics.box(s.x, s.y, s.z).deflate(0.001);
+        AABB box = s.box().deflate(0.001);
         double depth = 0;
         boolean touched = false;
         Vec3 flow = Vec3.ZERO;
@@ -356,8 +468,9 @@ public final class World implements Physics.Terrain {
         // On the low step of a stair under a wall there is no such block, and the ground beside the step is where it goes.
         BlockPos best = world.standable(cell.below()) ? cell.below() : cell;
         double nearest = Double.MAX_VALUE;
-        for (double dx : new double[] {-FOOT, FOOT}) {
-            for (double dz : new double[] {-FOOT, FOOT}) {
+        double foot = world.profile.halfWidth() - FOOT_INSET;
+        for (double dx : new double[] {-foot, foot}) {
+            for (double dz : new double[] {-foot, foot}) {
                 BlockPos c = cellOf(x + dx, y, z + dz);
                 double d = Math.pow(c.getX() + 0.5 - x, 2) + Math.pow(c.getZ() + 0.5 - z, 2);
                 if (!c.equals(cell) && d < nearest && world.standable(c)) {
@@ -369,8 +482,40 @@ public final class World implements Physics.Terrain {
         return best;
     }
 
-    /** Half the body's width: how far a foot reaches from its middle. */
-    private static final double FOOT = 0.29;
+    /** A foot reaches from the body's middle to half its width, less this. */
+    private static final double FOOT_INSET = 0.01;
+
+    /**
+     * The nearest cell to this one, itself or beside it, where the body can stand or hold on, null when there is none: a
+     * place for one body, such as the top of a ladder, may be none for another.
+     */
+    public BlockPos foothold(BlockPos place) {
+        BlockPos best = null;
+        double nearest = Double.MAX_VALUE;
+        for (BlockPos pos : BlockPos.betweenClosed(place.offset(-1, -1, -1), place.offset(1, 1, 1))) {
+            boolean ground = canLand(pos) || stop(pos);
+            double far = pos.distSqr(place) + (ground ? 0 : OFF_GROUND);
+            if (far < nearest && loaded(pos) && (ground || Surfaces.anywhere(this, pos))) {
+                best = pos.immutable();
+                nearest = far;
+            }
+        }
+        return best;
+    }
+
+    /** Of places equally near the ground is better. */
+    private static final double OFF_GROUND = 0.5;
+
+    /** Where the feet are of a body that holds on in this spot, or null when it cannot. */
+    Vec3 hold(Spot spot) {
+        return memory == null ? Surfaces.hold(this, spot) : memory.hold(spot, s -> Surfaces.hold(this, s));
+    }
+
+    /** Nothing here burns, hurts or washes away. */
+    boolean harmless(BlockPos pos) {
+        BlockState state = state(pos);
+        return !dangerous(pos, state) && !state.getFluidState().is(FluidTags.WATER);
+    }
 
     public boolean water(BlockPos pos) {
         return fluid(pos).is(FluidTags.WATER);

@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -14,6 +16,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.BooleanOp;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -37,6 +40,7 @@ final class Remembered {
     private final Map<Around, List<Cell>> solid = new HashMap<>();
     private final Long2ObjectOpenHashMap<Cell> cells = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<Boolean> standable = new Long2ObjectOpenHashMap<>();
+    private final Map<Spot, Optional<Vec3>> holds = new HashMap<>();
     private final BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
 
     Remembered(Level level) {
@@ -61,6 +65,11 @@ final class Remembered {
             standable.put(feet.asLong(), known);
         }
         return known;
+    }
+
+    /** Where a body is that holds on in a spot, null for nowhere. */
+    Vec3 hold(Spot spot, Function<Spot, Vec3> judge) {
+        return holds.computeIfAbsent(spot, s -> Optional.ofNullable(judge.apply(s))).orElse(null);
     }
 
     /** What {@link Level#getBlockCollisions} gives for no entity in particular. */

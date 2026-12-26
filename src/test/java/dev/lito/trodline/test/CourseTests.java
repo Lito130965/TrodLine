@@ -200,7 +200,7 @@ public final class CourseTests {
             }
             Navigator.Outcome end = body[0].outcome;
             if (end == null && body[0].getY() < Math.min(route.start.y, route.to.getY()) - DEEPEST_FALL) {
-                end = new Navigator.Outcome(false, "fell at " + body[0].position().subtract(Vec3.atLowerCornerOf(offset)));
+                end = new Navigator.Outcome(Navigator.Reason.STUCK, "fell at " + body[0].position().subtract(Vec3.atLowerCornerOf(offset)));
             }
             if (end == null && now < LONGEST) {
                 return;

@@ -1,11 +1,15 @@
 package dev.lito.trodline;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 
 /** The blocks a body goes by on one piece of its way, as they were when the piece was foreseen: while they are the same, so is the piece. */
 final class Passed {
@@ -13,15 +17,30 @@ final class Passed {
     private final BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
     private long lastMin = Long.MIN_VALUE;
     private long lastMax = Long.MIN_VALUE;
+    private final List<Vec3> track = new ArrayList<>();
+    private double room = Double.MAX_VALUE;
+
+    /** The feet on every tick of the piece as foreseen. */
+    List<Vec3> track() {
+        return track;
+    }
+
+    /** The least height there is for the body on this piece. */
+    double room() {
+        return room;
+    }
 
     /** Takes in the cells about the body: a ring round it as wide as anything that can stop or carry it reaches. */
     void by(Physics.State body, Level level) {
-        int minX = Mth.floor(body.x - Physics.HALF_WIDTH) - 1;
+        track.add(new Vec3(body.x, body.y, body.z));
+        room = Math.min(room, body.height);
+        double half = body.body.halfWidth();
+        int minX = Mth.floor(body.x - half) - 1;
         int minY = Mth.floor(body.y) - 1;
-        int minZ = Mth.floor(body.z - Physics.HALF_WIDTH) - 1;
-        int maxX = Mth.floor(body.x + Physics.HALF_WIDTH) + 1;
-        int maxY = Mth.floor(body.y + Physics.HEIGHT) + 1;
-        int maxZ = Mth.floor(body.z + Physics.HALF_WIDTH) + 1;
+        int minZ = Mth.floor(body.z - half) - 1;
+        int maxX = Mth.floor(body.x + half) + 1;
+        int maxY = Mth.floor(body.y + body.height) + 1;
+        int maxZ = Mth.floor(body.z + half) + 1;
         long min = BlockPos.asLong(minX, minY, minZ);
         long max = BlockPos.asLong(maxX, maxY, maxZ);
         if (min == lastMin && max == lastMax) {

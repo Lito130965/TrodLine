@@ -22,13 +22,19 @@ import net.minecraft.world.phys.Vec3;
 final class Passages {
     private static final double REACH = 2.5;
     private final Map<BlockPos, BlockState> opened = new HashMap<>();
+    private final MovementProfile profile;
+
+    Passages(MovementProfile profile) {
+        this.profile = profile;
+    }
 
     static boolean panel(BlockState state) {
         return state.getBlock() instanceof DoorBlock || state.getBlock() instanceof TrapDoorBlock;
     }
 
-    static boolean canOpen(BlockState state) {
-        return (state.getBlock() instanceof DoorBlock door && door.type().canOpenByHand()
+    /** Whether a body of this sort may open it, and it is shut. */
+    static boolean canOpen(BlockState state, MovementProfile body) {
+        return body.doors() && (state.getBlock() instanceof DoorBlock door && door.type().canOpenByHand()
                 || state.getBlock() instanceof FenceGateBlock || state.is(BlockTags.WOODEN_TRAPDOORS))
                 && !state.getValue(BlockStateProperties.OPEN);
     }
@@ -41,13 +47,13 @@ final class Passages {
                 for (int dy = 0; dy <= 1; dy++) {
                     BlockPos pos = step.to().above(dy);
                     BlockState state = world.level().getBlockState(pos);
-                    if (canOpen(state)) {
+                    if (canOpen(state, world.profile())) {
                         changes.put(pos, state.setValue(BlockStateProperties.OPEN, true));
                     }
                 }
             }
         }
-        return changes.isEmpty() ? world : new World(world.level(), changes);
+        return changes.isEmpty() ? world : world.with(changes);
     }
 
     boolean enter(Body body, BlockPos cell) {
@@ -58,7 +64,7 @@ final class Passages {
         for (int dy = 0; dy <= 1; dy++) {
             BlockPos pos = cell.above(dy);
             BlockState state = level.getBlockState(pos);
-            if (!canOpen(state)) {
+            if (!canOpen(state, profile)) {
                 continue;
             }
             if (state.getBlock() instanceof DoorBlock && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) {
