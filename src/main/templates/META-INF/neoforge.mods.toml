@@ -6,6 +6,8 @@ license="${mod_license}"
 modId="trodline"
 version="${trodline_version}"
 displayName="TrodLine"
+displayURL="https://github.com/Lito130965/TrodLine"
+authors="Lito130965"
 description='''
 Finds a way and walks it with a player's keys: jumps, ladders, water, doors. A library for other mods.
 '''

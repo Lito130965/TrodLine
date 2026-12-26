@@ -521,7 +521,7 @@ public final class World implements Physics.Terrain {
         return fluid(pos).is(FluidTags.WATER);
     }
 
-    /** Prove small closed rooms unreachable without exploring the island. Partial shapes and
+    /** Prove small closed rooms unreachable without looking over everything else. Partial shapes and
      * unloaded blocks count as possible exits. Running out of probe space means "unknown". */
     boolean enclosed(BlockPos goal, BlockPos start) {
         final int probeLimit = 48;

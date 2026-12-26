@@ -1,5 +1,5 @@
 // -Ptests=HandsTests,MakeTests: runGameTestServer runs the game tests of these classes only (see ChosenTests).
-// The same file stands in TrodLine, the avatar mod and AI Assist. A mod built inside another one is not the one asked.
+// A mod built as a part of another one is not the one asked.
 def asked = gradle.parent == null ? providers.gradleProperty('tests').getOrNull() : null
 if (asked != null) {
     def classes = [:]

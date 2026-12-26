@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
-/** The engine walks a body that is not the assistant's avatar, in a game where the assistant is not installed. */
+/** The engine walks a body of its own, with no other mod in the game. */
 @GameTestHolder(TrodLine.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class BodyTests {
