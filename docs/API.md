@@ -149,7 +149,7 @@ public class Courier extends PathfinderMob implements Body {
 
     @Override
     protected float getFlyingSpeed() {
-        return PROFILE.airSpeed(isSprinting());
+        return keys == null ? PROFILE.airSpeed(isSprinting()) : keys.airSpeed(PROFILE);
     }
 
     @Override
@@ -205,6 +205,8 @@ Start from `MovementProfile.PLAYER` and change what is different. Every call ret
 | | `height` | Height in blocks, up to 32 | 1.8 |
 | `sized(width, height, minHeight)` | `minHeight` | The lowest height, if the body can crouch. From 0 to `height` | 1.8 |
 | `running(speed)` | `speed` | Blocks per tick at a run, above 0 and up to 1. Multiply by 20 for blocks per second | 0.2806 |
+| `pacing(paces…)` | `Pace.from(height, share)` | How much of that speed the body has from this height up, above 0 and up to 1. See below | 1 at any height |
+| `climbing(share)` | `share` | How much of that speed it has along walls and ceilings, above 0 and up to 1 | 1 |
 | `jumping(height, maxGap)` | `height` | How many blocks the feet rise, from 0 to 16 | 1.25 |
 | | `maxGap` | The widest gap worth trying, from 0 to 16. 0 means it does not jump gaps | 4 |
 | `jumping(heights, maxGap)` | `heights` | A list of heights, if there are several strengths. Each jump uses the weakest one that is enough | n/a |
@@ -214,6 +216,26 @@ Start from `MovementProfile.PLAYER` and change what is different. Every call ret
 | | `ceiling` | The same for ceilings | no |
 | `openingDoors(doors)` | `doors` | Open doors, gates and wooden trapdoors on the way and close them behind. With `false` a shut door is a wall and `press` is never called; the body still passes an open one | yes |
 | `usingRoads(roads)` | `roads` | Read and add to the memory of roads, if one is given to the request | yes |
+
+**Speed by height.** A body four blocks tall that can crouch down to one, fast upright and slow on all fours:
+
+```java
+MovementProfile.PLAYER.sized(0.8F, 4F, 1F).running(0.3)
+        .pacing(Pace.from(1, 0.3), Pace.from(2, 0.6), Pace.from(4, 1))
+        .climbing(0.5)
+```
+
+| Height now | Share | Blocks per tick |
+|---|---|---|
+| from 1, below 2 | 0.3 | 0.09 |
+| from 2, below 4 | 0.6 | 0.18 |
+| 4 | 1 | 0.3 |
+| on a wall or a ceiling, at any height | 0.5 | 0.15 |
+
+- The height is the one the body has on this tick, by the room over it. A pace holds up to the next one, and the first one also holds below its height.
+- `running` is the top speed, and shares only lower it.
+- It counts on the ground only: in the air and in water the height changes nothing.
+- The search knows it: a slow crawl is taken only where the way round takes longer.
 
 Every extra block of `maxGap`, every jump strength and walking on walls make the search dearer. Take only what the body needs.
 
@@ -246,6 +268,8 @@ For an answer at once: `Navigator.start(world, from, target)`; with roads and `a
 |---|---|---|
 | `tick(body)` | The same body the way was found for | `null`: walking; `Outcome`: the end |
 | `aim(body, place)` | `place`: the new cell for the feet | `true`: accepted, or the target is the same. `false`: still searching for the previous new target, or the way is about to end; repeat on the next tick or create a new `Request` |
+| `running(speed)` | `speed`: blocks per tick, as in the profile | Nothing. Another speed on the run, see 4.8 |
+| `speed()` | | The speed the walk goes at now |
 | `refusal()` | | Why there is no way to the last target given to `aim`, or `null`. The body goes on to the previous one meanwhile |
 | `target()` | | Where it is going now |
 | `foreseenTicks()` | | How many ticks the walk will take, counted from its start |
@@ -267,6 +291,28 @@ For an answer at once: `Navigator.start(world, from, target)`; with roads and `a
 
 `Roads.of(serverLevel, name)`: `serverLevel` is the server level, `name` is the name of the memory file, one for each kind of body, such as `yourmod_courier`. Roads that were walked are saved with the world and used again when the way along them is no longer.
 
+### 4.8. Changing the speed
+
+A creep that turns into a chase:
+
+```java
+private World world;
+
+public void pace(double speed) {
+    world = world.running(speed);   // the walks to come
+    if (way != null) {
+        way.running(speed);         // the one under way
+    }
+}
+```
+
+- The body does not stop. The new speed is taken on at the next step on firm ground, never in a jump.
+- The rest of the way is foreseen anew. What cannot be done at the new speed, such as a wide gap for a slow body, is gone round.
+- The shares by height and for climbing stay.
+- Call it when the speed changes, not on every tick: a new speed is taken on at most every 10 ticks.
+- A search that is not over yet goes on at the old speed. Call `way.running(speed)` on the `Navigator` it gives.
+- `KeysMoveControl` and `getFlyingSpeed` need no change: the speed comes with the keys.
+
 ## 5. What comes to the body: `Input`
 
 `KeysMoveControl` does everything but the posture. Read the fields yourself only if you move the body on your own.
@@ -278,6 +324,7 @@ For an answer at once: `Navigator.start(world, from, target)`; with roads and `a
 | `jump`, `sprint`, `sneak` | Jump, sprint, sneak |
 | `room` | How much height there is on this tick. Take a posture no higher. 0: only one posture |
 | `leap` | The strength of the jump. `keys.jump(profile)` gives the ready number |
+| `speed` | The speed at a run on this tick, without the shares. `keys.groundSpeed(profile)` and `keys.airSpeed(profile)` give the ready numbers for `setSpeed` and `getFlyingSpeed` |
 | `grip` | Holding on to a wall or a ceiling: `support` is the side of the support, `motion` is the move for this tick. `null` on the ground |
 
 **Posture.** If `minHeight` is less than the height, change the size of the mob to fit `room`: keep the height in `drive`, return it from `getDefaultDimensions` and call `refreshDimensions()`. Otherwise the body gets stuck at a low passage the engine takes for passable. To have the same size on the client, send it through `SynchedEntityData`.
@@ -321,6 +368,7 @@ These are mistakes in code, not in the way. Every `IllegalArgumentException` is 
 
 | Text | Cause |
 |---|---|
+| `A pace begins at a height…`, `Climbing is a share…` | A share is not above 0 and up to 1, or a height is below 0 or over 32 |
 | `Invalid body dimensions or movement limits` | Width, height, speed, `maxGap` or `maxDrop` is outside the limits in 4.3 |
 | `A body needs a jump, from 0 to 16 blocks high` | An empty list of jumps, or a height outside the limits |
 | `A body on a wall or a ceiling must fit into one cell` | Walls or ceilings are on and `minHeight` is above 1. Call `sized` before `clinging` |
@@ -351,10 +399,10 @@ These are mistakes in code, not in the way. Every `IllegalArgumentException` is 
 ## 9. Checklist
 
 1. Implement `Body` on the mob itself, following the example in section 2 without simplifying it.
-2. Keep the profile in one constant. Give it to `World`, `KeysMoveControl` and `getFlyingSpeed`; use the same size in `EntityType`.
+2. Keep the profile in one constant, changed speeds included: they come with the keys. Give it to `World`, `KeysMoveControl` and `getFlyingSpeed`; use the same size in `EntityType`.
 3. Before a request: `level.isLoaded(target)`, then `world.foothold(target)`.
 4. For a far target use `Request.tick()`, not `Navigator.start`.
 5. For a moving target use `aim`, not a new `Request` every tick.
 6. Decide by `reason()`. The text of `message()` may change.
 7. Pause after a refusal. `NO_WAY`, `ENCLOSED` and `NOT_A_PLACE` repeat until the world changes.
-8. Do not change the place or the speed of the body yourself while a walk is on.
+8. Do not change the place or the speed of the body yourself while a walk is on. For another speed call `running`, see 4.8.

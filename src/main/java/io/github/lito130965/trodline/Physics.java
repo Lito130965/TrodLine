@@ -204,7 +204,7 @@ public final class Physics {
         }
         float friction = terrain.friction(s.x, s.y, s.z);
         float drag = s.onGround ? friction * AIR_FRICTION : AIR_FRICTION;
-        float speed = s.onGround ? s.body.groundSpeed(sprinting) * groundPush(friction) : s.body.airSpeed(sprinting);
+        float speed = s.onGround ? s.body.groundSpeed(sprinting, (float) s.height) * groundPush(friction) : s.body.airSpeed(sprinting);
         push(s, in, speed);
         if (terrain.ladder(s.x, s.y, s.z)) {
             s.vx = Mth.clamp(s.vx, -CLIMB_LIMIT, CLIMB_LIMIT);

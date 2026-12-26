@@ -36,6 +36,14 @@ public final class Navigator {
             return new Segment(kind, from, to, ticks, first, last, off, support, edge, lane);
         }
 
+        /** At a speed so many times lower; what is not run takes as long as before. */
+        private Segment slower(double times) {
+            return switch (kind) {
+                case WALK, DIAGONAL, CLING -> new Segment(kind, from, to, ticks * times, first, last, off, support, edge, lane);
+                default -> this;
+            };
+        }
+
         private Segment later(int steps) {
             return new Segment(kind, from, to, ticks, first + steps, last + steps, off, support, edge, lane);
         }
@@ -109,7 +117,7 @@ public final class Navigator {
     private static final int MOST_SEATS = 5;
 
     private final Passages passages;
-    private final World world;
+    private World world;
     private BlockPos target;
     private final Roads roads;
     private final boolean allowGaps;
@@ -183,6 +191,7 @@ public final class Navigator {
         turnAt = NOWHERE;
         lost = false;
         checked = 0;
+        trackedFrom = 0;
     }
 
     /** The same search can be finished immediately for a probe or resumed each tick for a walk. */
@@ -494,7 +503,7 @@ public final class Navigator {
 
     /** What is left of the way as foreseen: the feet on every tick, jumps and falls included. */
     public List<Vec3> course() {
-        return courseFrom(index, ticks);
+        return courseFrom(index, ticks - trackedFrom);
     }
 
     private List<Vec3> courseFrom(int segment, int tick) {
@@ -564,6 +573,76 @@ public final class Navigator {
         exact.forEach((from, moves) -> moves.forEach(move -> ahead.planner.reject(from, move)));
     }
 
+    /** The speed asked for and not yet taken on, else 0. */
+    private double asked;
+    /** The tick of the walk the speed was last changed on. */
+    private int pacedAt = -PACE_REST;
+    /** A new speed has the whole way foreseen anew, so one that changes all the time is taken on only so often. */
+    private static final int PACE_REST = 10;
+    /** The tick of the segment under way its foreseen course begins at. */
+    private int trackedFrom;
+
+    /**
+     * Another speed on the run, in blocks a tick ({@link MovementProfile#running}); the shares by height and for climbing
+     * stay. Taken on at the next step on firm ground, never in a jump, and then the rest of the way is foreseen anew: what
+     * cannot be done at the new speed is gone round. The walks to come need {@link World#running}.
+     */
+    public void running(double speed) {
+        world.profile().running(speed);
+        asked = speed;
+    }
+
+    /** The speed the body goes at now. */
+    public double speed() {
+        return world.profile().speed();
+    }
+
+    private Outcome changePace(Body body) {
+        double before = world.profile().speed();
+        if (asked == before) {
+            asked = 0;
+            return null;
+        }
+        Drive same = drive.copy();
+        if (!rehearsed || total - pacedAt < PACE_REST || !rooted(body) || ticks > 0 && (same == null || !strides(segments.get(index).kind()))) {
+            return null;
+        }
+        world = world.running(asked);
+        asked = 0;
+        pacedAt = total;
+        double times = before / world.profile().speed();
+        segments = new ArrayList<>(segments.stream().map(seg -> seg.slower(times)).toList());
+        double[] each = new double[segments.size()];
+        List<Passed> seen = new ArrayList<>(passed.subList(0, index));
+        int failed = forecast(Passages.forecast(world, steps), segments, each, state(world, body), seen, ticks > 0 ? same : new Drive(), index, segments.size()).failed();
+        foreseenEach = foreseenEach.clone();
+        for (int i = index; i < each.length; i++) {
+            foreseenEach[i] = each[i] > 0 ? each[i] + (i == index ? ticks : 0) : Math.max(foreseenEach[i], segments.get(i).ticks());
+        }
+        seen.addAll(passed.subList(seen.size(), passed.size()));
+        passed = seen;
+        trackedFrom = ticks;
+        foresee();
+        if (failed >= 0) {
+            return turnOff(body, failed, steps.get(failed).kind() + " to " + steps.get(failed).to().toShortString() + " does not hold at the new speed");
+        }
+        if (ahead != null || rest != null) {
+            // Looked for at the speed before.
+            rest = null;
+            ahead = request(steps.get(turnAt == NOWHERE ? steps.size() - 1 : turnAt).spot());
+            exact.forEach((from, moves) -> moves.forEach(move -> ahead.planner.reject(from, move)));
+        }
+        return null;
+    }
+
+    /** Whether a move is gone step by step, so the speed may change in the middle of it. */
+    private static boolean strides(Planner.Kind kind) {
+        return switch (kind) {
+            case WALK, DIAGONAL, CLING -> true;
+            default -> false;
+        };
+    }
+
     /** The way to the new target is there, or there is none. */
     private void turn(Body body, Start found) {
         if (found.refused() != null) {
@@ -617,7 +696,10 @@ public final class Navigator {
             return resume(body);
         }
         if (index < segments.size()) {
-            Outcome cut = lookAhead(body);
+            Outcome cut = asked > 0 ? changePace(body) : null;
+            if (cut == null && pending == null) {
+                cut = lookAhead(body);
+            }
             if (cut != null || pending != null) {
                 return cut;
             }
@@ -757,15 +839,18 @@ public final class Navigator {
 
     /** Leaves off the way before the broken move, and has the rest looked for from a foothold the body has yet to come to. */
     private Outcome turnOff(Body body, int broken) {
+        trust(broken, false);
+        return turnOff(body, broken, "ground changed ahead on the way to " + steps.get(broken).to().toShortString());
+    }
+
+    private Outcome turnOff(Body body, int broken, String why) {
         int under = stepUnderWay(body);
-        String why = "ground changed ahead on the way to " + steps.get(broken).to().toShortString();
         if (broken == under || broken == under + 1 && body.entity().onGround()
                 && horizontal(body.entity().position(), Vec3.atBottomCenterOf(steps.get(under).to())) < ROOM_TO_BRAKE) {
             return replan(body, why, false);
         }
         int joint = joint(body, under, broken - 1, LEAD);
         TrodLine.LOGGER.info("[nav] {}; the rest is looked for from {} on the run", why, steps.get(joint).to().toShortString());
-        trust(broken, false);
         drop(broken);
         cut(joint);
         lookFrom(steps.get(joint).spot());
@@ -775,7 +860,7 @@ public final class Navigator {
     private void drop(int broken) {
         for (int i = index; i < segments.size(); i++) {
             if (segments.get(i).last() >= broken) {
-                dropped = courseFrom(i, i == index ? ticks : 0);
+                dropped = courseFrom(i, i == index ? ticks - trackedFrom : 0);
                 return;
             }
         }
@@ -1002,7 +1087,7 @@ public final class Navigator {
         }
         ticks++;
         double expected = Math.max(seg.ticks(), foreseenEach[index]);
-        if (ticks > limit(expected)) {
+        if (ticks > limit(expected, world)) {
             return replan(body, seg.kind().name().toLowerCase() + " to " + fmt(seg.to()) + " took over " + (ticks - 1) + " ticks (foreseen "
                     + Math.round(expected) + ")", true);
         }
@@ -1028,7 +1113,8 @@ public final class Navigator {
 
     /** Hands over the keys with the height there is for the body where they take it on this tick, as the model has it. */
     private void drive(Body body, Input keys) {
-        body.drive(world.profile().bends() ? keys.under(Physics.room(settled(state(world, body)), keys, world)) : keys);
+        Input now = keys.at(world.profile().speed());
+        body.drive(world.profile().bends() ? now.under(Physics.room(settled(state(world, body)), keys, world)) : now);
     }
 
     /** The game drops motion too small to see before it moves the body. */
@@ -1103,8 +1189,8 @@ public final class Navigator {
         return index + 1 < segments.size() ? segments.get(index + 1) : null;
     }
 
-    private static double limit(double foreseen) {
-        return foreseen * SLOW + GRACE;
+    private static double limit(double foreseen, World world) {
+        return foreseen * SLOW + GRACE / world.profile().slowest();
     }
 
     /**
@@ -1280,7 +1366,7 @@ public final class Navigator {
             if (goal == seg.to() && far < AT_POINT) {
                 return following == null ? DONE : CONTINUE;
             }
-            double pace = s.body.speed();
+            double pace = s.body.climb();
             boolean level = way.horizontalDistanceSqr() > LEVEL * LEVEL;
             float yaw = level ? Planner.yaw(way.x, way.z)
                     : Planner.yaw(seg.support().getStepX() + seg.off().getStepX(), seg.support().getStepZ() + seg.off().getStepZ());
@@ -1329,7 +1415,7 @@ public final class Navigator {
             }
             Segment seg = segments.get(index);
             ticks++;
-            if (ticks > limit(seg.ticks()) || total > MOST_FORECAST) {
+            if (ticks > limit(seg.ticks(), world) || total > MOST_FORECAST) {
                 return blocked(seg, s);
             }
             Input keys = drive.keys(seg, following(segments, index), s, world.immersion(s) != null, world);
@@ -1389,6 +1475,7 @@ public final class Navigator {
         }
         index++;
         ticks = 0;
+        trackedFrom = 0;
         centred = false;
         return index >= segments.size() ? atTheEnd(body) : null;
     }

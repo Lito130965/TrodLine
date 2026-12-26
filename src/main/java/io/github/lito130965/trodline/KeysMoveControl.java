@@ -9,7 +9,7 @@ import net.minecraft.world.entity.ai.control.MoveControl;
 /**
  * Moves a mob as a player's keys move a player, while keys are given; else as mobs move (to a wanted position). The
  * game then does the rest with the same numbers it uses for players, which {@link Physics} foresees. A body with a
- * profile of its own also has to give {@link MovementProfile#airSpeed} as its flying speed.
+ * profile of its own also has to give {@link Input#airSpeed} as its flying speed.
  */
 public final class KeysMoveControl extends MoveControl {
     private final Supplier<Input> keys;
@@ -46,7 +46,7 @@ public final class KeysMoveControl extends MoveControl {
             mob.stopRiding();
         }
         // A mob's setSpeed also sets its forward key; the keys are set after it.
-        mob.setSpeed(profile.groundSpeed(sprinting));
+        mob.setSpeed(in.groundSpeed(profile));
         float scale = in.sneak() ? Physics.SNEAK_SCALE : 1F;
         mob.setZza(in.forward() * scale);
         mob.setXxa(in.strafe() * scale);

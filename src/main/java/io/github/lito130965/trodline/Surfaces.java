@@ -150,7 +150,7 @@ final class Surfaces {
         }
         double length = edge == null ? from.distanceTo(end) : from.distanceTo(edge) + edge.distanceTo(end);
         moves.add(new Planner.Step(to.pos(), Planner.Kind.CLING,
-                Math.max(LEAST, length) * world.profile().block() * (to.onGround() ? 1 : CLIMBING) + (at.onGround() && !to.onGround() ? GRAB : 0),
+                Math.max(LEAST, length) * world.profile().block() * (at.onGround() && to.onGround() ? 1 : (to.onGround() ? 1 : CLIMBING) / world.profile().climbing()) + (at.onGround() && !to.onGround() ? GRAB : 0),
                 to.support()));
     }
 

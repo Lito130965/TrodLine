@@ -62,6 +62,11 @@ public final class World implements Physics.Terrain {
         return new World(level, profile, changes, null);
     }
 
+    /** The same body in the same world at another speed, for the walks to come ({@link Navigator#running} for the one under way). */
+    public World running(double speed) {
+        return new World(level, profile.running(speed));
+    }
+
     public MovementProfile profile() {
         return profile;
     }
@@ -344,6 +349,16 @@ public final class World implements Physics.Terrain {
     /** Room to stand upright. */
     boolean upright(BlockPos feet) {
         return !profile.bends() || open(feet, cells, profile.uprightCells() - 1);
+    }
+
+    /** How high the body can stand here, in whole cells, up to its own height. */
+    double height(BlockPos feet) {
+        for (int up = cells; up < profile.uprightCells(); up++) {
+            if (!open(feet, up, up)) {
+                return up;
+            }
+        }
+        return profile.height();
     }
 
     /** A fence is a narrow jump target, never a full walking surface. */

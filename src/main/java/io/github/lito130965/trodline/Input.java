@@ -14,8 +14,9 @@ import net.minecraft.world.phys.Vec3;
  *                higher; 0 for a body that knows only one
  * @param grip    held on to a wall or a ceiling, which no player's key does; null on the ground and in the air
  * @param leap    the strength of the jump ({@link MovementProfile#leaps}), 0 for the body's ordinary one
+ * @param speed   blocks a tick at a run as the walk goes now ({@link Navigator#running}), 0 for what the body's profile says
  */
-public record Input(float forward, float strafe, float yaw, boolean jump, boolean sprint, boolean sneak, float room, Grip grip, float leap) {
+public record Input(float forward, float strafe, float yaw, boolean jump, boolean sprint, boolean sneak, float room, Grip grip, float leap, double speed) {
     /**
      * Weightless on this tick and moved by exactly so much, as far as blocks let it.
      *
@@ -25,7 +26,7 @@ public record Input(float forward, float strafe, float yaw, boolean jump, boolea
     }
 
     public Input(float forward, float strafe, float yaw, boolean jump, boolean sprint, boolean sneak) {
-        this(forward, strafe, yaw, jump, sprint, sneak, 0, null, 0);
+        this(forward, strafe, yaw, jump, sprint, sneak, 0, null, 0, 0);
     }
 
     public static Input still(float yaw) {
@@ -46,7 +47,7 @@ public record Input(float forward, float strafe, float yaw, boolean jump, boolea
 
     /** Along a wall or a ceiling, or from one to another. */
     public static Input cling(float yaw, Direction support, Vec3 motion) {
-        return new Input(0, 0, yaw, false, false, false, 0, new Grip(support, motion), 0);
+        return new Input(0, 0, yaw, false, false, false, 0, new Grip(support, motion), 0, 0);
     }
 
     public Input jumping() {
@@ -54,7 +55,7 @@ public record Input(float forward, float strafe, float yaw, boolean jump, boolea
     }
 
     Input jumping(float leap) {
-        return new Input(forward, strafe, yaw, true, sprint, sneak, room, grip, leap);
+        return new Input(forward, strafe, yaw, true, sprint, sneak, room, grip, leap, speed);
     }
 
     /** What to give the game as the jump strength of such a body on this tick. */
@@ -62,8 +63,26 @@ public record Input(float forward, float strafe, float yaw, boolean jump, boolea
         return leap > 0 ? leap : body.jump();
     }
 
+    /** What to give the game as the speed of such a body on this tick, with the height it is told to have. */
+    public float groundSpeed(MovementProfile body) {
+        return now(body).groundSpeed(sprinting(), room > 0 ? room : body.height());
+    }
+
+    /** What to give the game as its speed in the air on this tick ({@code LivingEntity.getFlyingSpeed}). */
+    public float airSpeed(MovementProfile body) {
+        return now(body).airSpeed(sprinting());
+    }
+
+    private MovementProfile now(MovementProfile body) {
+        return speed > 0 && speed != body.speed() ? body.running(speed) : body;
+    }
+
+    Input at(double speed) {
+        return new Input(forward, strafe, yaw, jump, sprint, sneak, room, grip, leap, speed);
+    }
+
     Input under(double room) {
-        return new Input(forward, strafe, yaw, jump, sprint, sneak, (float) room, grip, leap);
+        return new Input(forward, strafe, yaw, jump, sprint, sneak, (float) room, grip, leap, speed);
     }
 
     /** Whether it holds on to a wall or a ceiling. */

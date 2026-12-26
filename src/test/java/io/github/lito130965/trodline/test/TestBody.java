@@ -28,6 +28,8 @@ public final class TestBody extends PathfinderMob implements Body {
     private static final float EYES = 0.9F;
 
     private final MovementProfile profile;
+    /** Blocks a tick, when told anything but the profile's. */
+    private double speed;
     private Input keys;
     private Navigator.Request asked;
     private Navigator way;
@@ -68,9 +70,20 @@ public final class TestBody extends PathfinderMob implements Body {
 
     void walkTo(BlockPos target, Roads roads, boolean allowGaps) {
         World world = new World(level(), profile);
+        if (speed > 0) {
+            world = world.running(speed);
+        }
         asked = new Navigator.Request(world, World.bodyCell(world, getX(), getY(), getZ()), target, roads, allowGaps, false);
         way = null;
         outcome = null;
+    }
+
+    /** Another speed from now on, on the way as well. */
+    void run(double speed) {
+        this.speed = speed;
+        if (way != null) {
+            way.running(speed);
+        }
     }
 
     public void follow(Navigator navigator) {
@@ -123,7 +136,7 @@ public final class TestBody extends PathfinderMob implements Body {
 
     @Override
     protected float getFlyingSpeed() {
-        return profile.airSpeed(isSprinting());
+        return keys == null ? profile.airSpeed(isSprinting()) : keys.airSpeed(profile);
     }
 
     @Override

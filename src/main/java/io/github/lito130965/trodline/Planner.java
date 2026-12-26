@@ -99,7 +99,7 @@ public final class Planner {
         body = world.profile();
         block = body.block();
         diagonal = block * Math.sqrt(2);
-        heuristic = HEURISTIC * (block / MovementProfile.PLAYER.block());
+        heuristic = HEURISTIC * (block / MovementProfile.PLAYER.block()) / body.fastest();
         reach = body.maxGap() + 1;
         up = (int) body.maxRise();
     }
@@ -478,22 +478,22 @@ public final class Planner {
                 Parkour.fences(world, at, d, moves);
             }
             if (!world.standable(next) && world.doorway(next) && Math.abs(next.getY() - here) <= Physics.STEP) {
-                moves.add(new Step(next, Kind.WALK, block));
+                moves.add(new Step(next, Kind.WALK, block / share(at, next)));
                 continue;
             }
             BlockPos land = landing(at, next);
             if (land != null) {
                 double rise = world.floor(land) - here;
                 if (rise <= Physics.STEP && rise >= -Physics.STEP) {
-                    moves.add(new Step(land, Kind.WALK, block * slowdown * bent(land)));
+                    moves.add(new Step(land, Kind.WALK, block * slowdown * bent(at, land)));
                 } else if (rise > Physics.STEP) {
                     if (!world.full(land.below()) && walksUp(at, land)) {
-                        moves.add(new Step(land, Kind.WALK, block * slowdown * bent(land)));
+                        moves.add(new Step(land, Kind.WALK, block * slowdown * bent(at, land)));
                     }
                     // Offered beside the walk: a turn on a stair may hold at a standstill only.
                     offerJump(at, land, Kind.ASCEND, moves);
                 } else if (rise >= -body.maxDrop()) {
-                    moves.add(new Step(land, Kind.DESCEND, block + fallTicks((int) Math.ceil(-rise))));
+                    moves.add(new Step(land, Kind.DESCEND, block / share(at, land) + fallTicks((int) Math.ceil(-rise))));
                 }
             }
             higher(at, next, Kind.ASCEND, moves);
@@ -525,7 +525,7 @@ public final class Planner {
                 continue;
             }
             if (world.standable(next) && Math.abs(world.floor(next) - here) <= Physics.STEP) {
-                moves.add(new Step(next, Kind.DIAGONAL, diagonal * slowdown * bent(next)));
+                moves.add(new Step(next, Kind.DIAGONAL, diagonal * slowdown * bent(at, next, at.relative(a), at.relative(b))));
             } else if (gaps) {
                 // A raised corner needs a jump even when it touches the takeoff block.
                 if (world.standable(next.above())) {
@@ -567,9 +567,21 @@ public final class Planner {
         return null;
     }
 
-    /** How much dearer a cell is where the body cannot stand upright. */
-    private double bent(BlockPos feet) {
-        return world.upright(feet) ? 1 : BENT;
+    /** How much dearer a move is where the body cannot stand upright, and where it is slower for that. */
+    private double bent(BlockPos from, BlockPos feet, BlockPos... corners) {
+        return (world.upright(feet) ? 1 : BENT) / share(from, feet, corners);
+    }
+
+    /** What the lowest place of a move leaves of the speed: the body stoops before a roof, and beside one when it cuts the corner. */
+    private double share(BlockPos from, BlockPos to, BlockPos... corners) {
+        if (body.paces().isEmpty()) {
+            return 1;
+        }
+        double share = Math.min(body.share(world.height(from)), body.share(world.height(to)));
+        for (BlockPos corner : corners) {
+            share = Math.min(share, body.share(world.height(corner)));
+        }
+        return share;
     }
 
     /**

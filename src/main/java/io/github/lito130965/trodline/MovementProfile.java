@@ -21,13 +21,37 @@ import java.util.List;
  * @param roads      whether it may use and add to the memory of roads ({@link Roads}) it is given
  * @param doors      whether it opens doors, gates and trapdoors in its way. One that does not takes a shut door for a wall,
  *                   and still passes an open one
+ * @param paces      how much of its speed it has at which height, from the lowest up; none for one speed at any height
+ * @param climbing   how much of its speed it has along walls and ceilings, whatever its height there
  */
 public record MovementProfile(float width, float height, float minHeight, double speed, List<Float> leaps, int maxGap, int maxDrop,
-        boolean sprintJump, boolean walls, boolean ceiling, boolean roads, boolean doors) {
+        boolean sprintJump, boolean walls, boolean ceiling, boolean roads, boolean doors, List<Pace> paces, double climbing) {
+    /**
+     * How fast a body goes on the ground from this height up to where the next pace begins.
+     *
+     * @param from  the height in blocks as the body has it now, not the one it was born with
+     * @param share of the speed of the profile, above 0 and up to 1
+     */
+    public record Pace(double from, double share) {
+        public Pace {
+            if (!(from >= 0 && from <= TALLEST) || !isShare(share)) {
+                throw new IllegalArgumentException("A pace begins at a height from 0 to " + TALLEST + " and is a share of the speed, above 0 and up to 1");
+            }
+        }
+
+        public static Pace from(double height, double share) {
+            return new Pace(height, share);
+        }
+    }
+
+    private static boolean isShare(double share) {
+        return share > 0 && share <= 1;
+    }
+
     /** What a jump of 0.42 comes to under the game's gravity. */
     private static final double PLAYER_JUMP = Physics.peak(Physics.JUMP);
     public static final MovementProfile PLAYER = new MovementProfile(0.6F, 1.8F, 1.8F, 0.2806, List.of(Physics.JUMP),
-            Planner.MOST_GAP, Planner.MOST_FALL, false, false, false, true, true);
+            Planner.MOST_GAP, Planner.MOST_FALL, false, false, false, true, true, List.of(), 1);
 
     private static final int TALLEST = 32;
     private static final int HIGHEST_JUMP = 16;
@@ -39,6 +63,10 @@ public record MovementProfile(float width, float height, float minHeight, double
         if (!(width > 0 && width <= 1 && minHeight > 0 && height >= minHeight && height <= TALLEST && speed > 0 && speed <= 1) || maxGap < 0 || maxGap > WIDEST_GAP || maxDrop < 0 || maxDrop > DEEPEST_DROP) {
             throw new IllegalArgumentException("Invalid body dimensions or movement limits");
         }
+        if (!isShare(climbing)) {
+            throw new IllegalArgumentException("Climbing is a share of the speed, above 0 and up to 1");
+        }
+        paces = paces.stream().sorted(java.util.Comparator.comparingDouble(Pace::from)).toList();
         leaps = leaps.stream().sorted().distinct().toList();
         if (leaps.isEmpty() || !(leaps.getFirst() >= 0) || !(Physics.peak(leaps.getLast()) <= HIGHEST_JUMP + ROUNDING)) {
             throw new IllegalArgumentException("A body needs a jump, from 0 to " + HIGHEST_JUMP + " blocks high");
@@ -54,11 +82,28 @@ public record MovementProfile(float width, float height, float minHeight, double
     }
 
     public MovementProfile sized(float width, float height, float minHeight) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     public MovementProfile running(double speed) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
+    }
+
+    /**
+     * Slower when it is lower. Each pace holds from its height up to the next one; under the first the first holds:
+     * {@code pacing(Pace.from(1, 0.3), Pace.from(2, 0.6), Pace.from(4, 1))}. In the air and in water the height does not count.
+     */
+    public MovementProfile pacing(Pace... paces) {
+        return pacing(List.of(paces));
+    }
+
+    public MovementProfile pacing(List<Pace> paces) {
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
+    }
+
+    /** Along walls and ceilings with this share of its speed. */
+    public MovementProfile climbing(double share) {
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, share);
     }
 
     /** With one jump, so high. */
@@ -72,7 +117,7 @@ public record MovementProfile(float width, float height, float minHeight, double
      */
     public MovementProfile jumping(List<Double> heights, int maxGap) {
         return new MovementProfile(width, height, minHeight, speed, heights.stream().map(MovementProfile::leap).toList(), maxGap, maxDrop,
-                sprintJump, walls, ceiling, roads, doors);
+                sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     private static float leap(double height) {
@@ -80,24 +125,24 @@ public record MovementProfile(float width, float height, float minHeight, double
     }
 
     public MovementProfile dropping(int maxDrop) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     public MovementProfile sprintJumping(boolean sprintJump) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     public MovementProfile clinging(boolean walls, boolean ceiling) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     public MovementProfile usingRoads(boolean roads) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     /** Whether it may open doors, gates and wooden trapdoors by hand. */
     public MovementProfile openingDoors(boolean doors) {
-        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors);
+        return new MovementProfile(width, height, minHeight, speed, leaps, maxGap, maxDrop, sprintJump, walls, ceiling, roads, doors, paces, climbing);
     }
 
     double halfWidth() {
@@ -130,14 +175,53 @@ public record MovementProfile(float width, float height, float minHeight, double
         return (int) Math.ceil(upright());
     }
 
+    /** The share of its speed on the ground at such a height. */
+    double share(double height) {
+        double share = paces.isEmpty() ? 1 : paces.getFirst().share();
+        for (Pace pace : paces) {
+            // A roof is told by the shapes of blocks, and they are a hair off the whole block at times.
+            if (height + ROUNDING >= pace.from()) {
+                share = pace.share();
+            }
+        }
+        return share;
+    }
+
+    /** The greatest share it has anywhere: no way is quicker than at this one. */
+    double fastest() {
+        double most = paces.isEmpty() ? 1 : 0;
+        for (Pace pace : paces) {
+            most = Math.max(most, pace.share());
+        }
+        return Math.max(most, walls || ceiling ? climbing : 0);
+    }
+
+    double slowest() {
+        double least = walls || ceiling ? climbing : 1;
+        for (Pace pace : paces) {
+            least = Math.min(least, pace.share());
+        }
+        return least;
+    }
+
+    /** Blocks a tick along a wall or a ceiling. */
+    double climb() {
+        return speed * climbing;
+    }
+
     /** How many times faster than a player. */
     private double pace() {
         return speed / PLAYER.speed;
     }
 
-    /** What to give the game as the speed of such a body for this tick. */
+    /** What to give the game as the speed of such a body for this tick, at its full height. */
     public float groundSpeed(boolean sprinting) {
-        return (float) (Physics.groundSpeed(sprinting) * pace());
+        return groundSpeed(sprinting, height);
+    }
+
+    /** The same at the height it has now. */
+    public float groundSpeed(boolean sprinting, double height) {
+        return (float) (Physics.groundSpeed(sprinting) * pace() * share(height));
     }
 
     /** What to give the game as its speed in the air ({@code LivingEntity.getFlyingSpeed}). */

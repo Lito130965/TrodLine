@@ -11,6 +11,7 @@ A walking library for Minecraft 1.21.1 mods (NeoForge, Java 21). It finds a way 
 - Climbs ladders, swims, copes with currents, opens doors, gates and wooden trapdoors.
 - Leads bodies of any size: up to one block wide and up to 32 blocks tall, with a low posture for tight passages.
 - Walks on walls and ceilings, if you allow it.
+- Goes slower when it crouches or climbs, by shares you set, and changes its speed on the run.
 - Finds a new way on the move when blocks or the target change.
 - Refuses with a reason code when there is no way.
 
